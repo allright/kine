@@ -492,3 +492,41 @@ func TestRevokeDeletesKeysThenRecord(t *testing.T) {
 		wantKeys(ctx, t, storage, true, "after the revoke of another lease", foreign, recordKey(other))
 	})
 }
+
+// keyDeleteFailsOnce is a storage that fails the first delete of a key that
+// is not the record of a lease.
+type keyDeleteFailsOnce struct {
+	server.Backend
+	failed bool
+}
+
+func (s *keyDeleteFailsOnce) Delete(ctx context.Context, key string, revision int64) (int64, *server.KeyValue, bool, error) {
+	if !s.failed && !strings.HasPrefix(key, recordPrefix) {
+		s.failed = true
+		return 0, nil, false, errDown
+	}
+	return s.Backend.Delete(ctx, key, revision)
+}
+
+// The delete of a key fails in the middle of a revoke. The revoke goes on
+// and ends the lease, and then deletes the keys that are left: none of them
+// waits for the reconcile.
+func TestRevokeDeletesKeysLeftAfterRecord(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx := t.Context()
+		storage := &keyDeleteFailsOnce{Backend: newStorage(t)}
+		lessor := New(storage)
+		go lessor.Run(ctx)
+		synctest.Wait()
+
+		id := grant(ctx, t, lessor, 30)
+		const first, second = "/locks/a", "/locks/b"
+		putUnder(ctx, t, storage, first, id)
+		putUnder(ctx, t, storage, second, id)
+		synctest.Wait()
+		if err := lessor.Revoke(ctx, id); err != nil {
+			t.Fatalf("revoke: %v", err)
+		}
+		wantKeys(ctx, t, storage, false, "after the revoke", first, second, recordKey(id))
+	})
+}
