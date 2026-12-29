@@ -90,7 +90,16 @@ func TestKeyVersionCountsWrites(t *testing.T) {
 // with a limit of one, the ascending range returns b and the descending
 // range returns c.
 func TestRangeSortByCreateRevision(t *testing.T) {
-	t.Skip("TODO: range sorted by create revision")
+	conform(t, func(t testing.TB, c *clientv3.Client) {
+		const prefix = "/conformance/queue/"
+
+		for _, name := range []string{"b", "a", "c"} {
+			put(t, c, prefix+name, name)
+		}
+
+		checkRange(t, c, prefix, []string{prefix + "b"}, clientv3.WithFirstCreate()...)
+		checkRange(t, c, prefix, []string{prefix + "c"}, clientv3.WithLastCreate()...)
+	})
 }
 
 // Three keys are created one after another: the newest key with a create

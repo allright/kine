@@ -2,6 +2,7 @@ package conformance
 
 import (
 	"context"
+	"slices"
 	"strconv"
 	"testing"
 	"time"
@@ -46,6 +47,24 @@ func get(t testing.TB, c *clientv3.Client, key string) *mvccpb.KeyValue {
 		t.Fatalf("get %s: %d keys, want 1", key, len(resp.Kvs))
 	}
 	return resp.Kvs[0]
+}
+
+// checkRange ranges over the key with the options and checks the names of the
+// returned keys, in order.
+func checkRange(t testing.TB, c *clientv3.Client, key string, want []string, opts ...clientv3.OpOption) *clientv3.GetResponse {
+	t.Helper()
+	resp, err := c.Get(requestContext(t), key, opts...)
+	if err != nil {
+		t.Fatalf("range over %s: %v", key, err)
+	}
+	var got []string
+	for _, kv := range resp.Kvs {
+		got = append(got, string(kv.Key))
+	}
+	if !slices.Equal(got, want) {
+		t.Fatalf("range over %s: keys %q, want %q", key, got, want)
+	}
+	return resp
 }
 
 // remove deletes the key the way kube-apiserver does, by its mod revision,
