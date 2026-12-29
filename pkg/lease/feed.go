@@ -117,7 +117,9 @@ func (l *Lessor) settledRevision(ctx context.Context) (settled int64, ok bool, e
 	if !ok {
 		return 0, false, nil
 	}
-	settled, err = waiter.SettledRevision(ctx)
+	request, cancel := withDeadline(ctx)
+	defer cancel()
+	settled, err = waiter.SettledRevision(request)
 	return settled, true, err
 }
 
@@ -157,14 +159,22 @@ func (l *Lessor) reportBroken(id, revision int64, err error) {
 // It asks for them page by page: a storage is free to return less than all
 // keys of a range.
 func (l *Lessor) list(ctx context.Context) (int64, []*server.KeyValue, error) {
-	revision, page, err := l.storage.List(ctx, recordPrefix, recordEnd, listPageSize, 0, false)
+	revision, page, err := l.listPage(ctx, recordPrefix, 0)
 	records := page
 	for err == nil && len(page) >= listPageSize {
 		after := page[len(page)-1].Key + "\x00"
-		_, page, err = l.storage.List(ctx, after, recordEnd, listPageSize, revision, false)
+		_, page, err = l.listPage(ctx, after, revision)
 		records = append(records, page...)
 	}
 	return revision, records, err
+}
+
+// listPage returns the records of leases from the key on, as many as one
+// request brings.
+func (l *Lessor) listPage(ctx context.Context, from string, revision int64) (int64, []*server.KeyValue, error) {
+	request, cancel := withDeadline(ctx)
+	defer cancel()
+	return l.storage.List(request, from, recordEnd, listPageSize, revision, false)
 }
 
 // apply takes note of an event of the storage; the events of other keys
