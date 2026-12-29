@@ -2,6 +2,7 @@ package lease
 
 import (
 	"context"
+	"slices"
 	"sync"
 	"testing"
 	"testing/synctest"
@@ -246,5 +247,106 @@ func TestBrokenRecordIsLoggedOnce(t *testing.T) {
 		if diff := cmp.Diff(want, logged()); diff != "" {
 			t.Errorf("errors logged after another write of the record (-want +got):\n%s", diff)
 		}
+	})
+}
+
+// lateRow is a storage shared by several kine, at a moment when the row of
+// one lease has its revision and is not committed yet: one list, the one
+// with the given number, does not have the record of that lease, though the
+// revision of the list is above it. The settled revision is the one before
+// that row. Nothing else tells the lessor of the lease but the events from
+// the settled revision on.
+type lateRow struct {
+	server.Backend
+	settled int64
+
+	mu       sync.Mutex
+	late     string
+	lists    int
+	hiddenAt int
+}
+
+func (s *lateRow) List(ctx context.Context, key, end string, limit, revision int64, keysOnly bool) (int64, []*server.KeyValue, error) {
+	rev, records, err := s.Backend.List(ctx, key, end, limit, revision, keysOnly)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.lists++
+	if s.lists == s.hiddenAt {
+		records = slices.DeleteFunc(records, func(record *server.KeyValue) bool { return record.Key == s.late })
+	}
+	return rev, records, err
+}
+
+func (s *lateRow) SettledRevision(context.Context) (int64, error) { return s.settled, nil }
+
+func (s *lateRow) WaitSettled(context.Context, int64) error { return nil }
+
+// A lease whose row was not committed yet when the lessor listed the
+// leases, below the revision of the list, is not lost: the lessor watches
+// from the settled revision, and does not take a lease it knows for ended
+// because a list above the settled revision does not have it.
+func TestLeaseBelowListRevisionIsNotLost(t *testing.T) {
+	t.Run("granted by another kine, missing in the first list", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			ctx := t.Context()
+			storage := newStorage(t)
+			settled, err := storage.CurrentRevision(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			granter := New(storage)
+			late := grant(ctx, t, granter, 10)
+			// moves the revision of the list above the late row
+			grant(ctx, t, granter, 3600)
+			lessor := New(&lateRow{Backend: storage, settled: settled, late: recordKey(late), hiddenAt: 1})
+			lessor.jitter = 0
+			go lessor.Run(ctx)
+			synctest.Wait()
+			start := time.Now()
+
+			// 10 s and the grace period of 2 s
+			sleepUntil(t, start, 12*time.Second-time.Millisecond)
+			if stored(ctx, t, storage, late) == nil {
+				t.Fatalf("the lease is gone before 12 s")
+			}
+			sleepUntil(t, start, 12*time.Second+time.Millisecond)
+			if stored(ctx, t, storage, late) != nil {
+				t.Errorf("the lease is still there after 12 s: its event below the revision of the list was not read")
+			}
+		})
+	})
+
+	t.Run("granted by the lessor, missing in the reconcile", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			ctx := t.Context()
+			storage := newStorage(t)
+			// no event tells of the lease again after the lessor forgot it
+			shared := &lateRow{Backend: unwatched{storage}, hiddenAt: 2}
+			lessor := New(shared)
+			go lessor.Run(ctx)
+			synctest.Wait()
+			start := time.Now()
+
+			sleepUntil(t, start, 50*time.Second)
+			settled, err := storage.CurrentRevision(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			late := grant(ctx, t, lessor, 20)
+			grant(ctx, t, New(storage), 3600)
+			shared.mu.Lock()
+			shared.settled, shared.late = settled, recordKey(late)
+			shared.mu.Unlock()
+
+			// the reconcile at 60 s does not have the lease
+			sleepUntil(t, start, 70*time.Second-time.Millisecond)
+			if stored(ctx, t, storage, late) == nil {
+				t.Fatalf("the lease is gone before 70 s")
+			}
+			sleepUntil(t, start, 70*time.Second+time.Millisecond)
+			if stored(ctx, t, storage, late) != nil {
+				t.Errorf("the lease is still there after 70 s, 20 s after its grant: the lessor forgot it at the reconcile")
+			}
+		})
 	})
 }
