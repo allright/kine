@@ -606,3 +606,45 @@ func TestSortedRangeReadsAtSettledRevision(t *testing.T) {
 		})
 	}
 }
+
+// The transactions of kube-apiserver are run as before, ahead of the
+// recipes: its create and its update write under a lease number of the old
+// kind, which a recipe transaction refuses, and none of the four waits for
+// the settled revision.
+func TestKubernetesShapesKeepOldPath(t *testing.T) {
+	const key, ttl = "/registry/events/default/web.1", 60
+	modAt := func(revision int64) []*etcdserverpb.Compare {
+		return []*etcdserverpb.Compare{{
+			Key: []byte(key), Target: etcdserverpb.Compare_MOD, Result: etcdserverpb.Compare_EQUAL,
+			TargetUnion: &etcdserverpb.Compare_ModRevision{ModRevision: revision},
+		}}
+	}
+	backend := memoryBackend(t)
+	settled := &settledStub{stands: true}
+	kv := server.New(ordered(backend, settled), &askedLessor{}, "", 0, "")
+	commit := func(what string, txn *etcdserverpb.TxnRequest) int64 {
+		t.Helper()
+		resp, err := kv.Txn(t.Context(), txn)
+		if err != nil || !resp.Succeeded {
+			t.Fatalf("%s: answer %v, error %v; want a success", what, resp, err)
+		}
+		return resp.Header.Revision
+	}
+
+	created := commit("create", &etcdserverpb.TxnRequest{Compare: modAt(0), Success: []*etcdserverpb.RequestOp{putOp(key, ttl)}})
+	if left := stored(t, backend, key); left == nil || left.Lease != ttl || left.ModRevision != created {
+		t.Fatalf("after the create the key is %+v, want it under the lease %d at the revision %d", left, ttl, created)
+	}
+	updated := commit("update", &etcdserverpb.TxnRequest{Compare: modAt(created), Success: []*etcdserverpb.RequestOp{putOp(key, ttl)}, Failure: []*etcdserverpb.RequestOp{getOp(key)}})
+	if left := stored(t, backend, key); left == nil || left.Lease != ttl || left.ModRevision != updated || updated <= created {
+		t.Fatalf("after the update the key is %+v, want it under the lease %d at the revision %d", left, ttl, updated)
+	}
+	commit("delete", &etcdserverpb.TxnRequest{Compare: modAt(updated), Success: resignTxn(key, 0).Success, Failure: []*etcdserverpb.RequestOp{getOp(key)}})
+	if left := stored(t, backend, key); left != nil {
+		t.Fatalf("after the delete the key is left as %+v", left)
+	}
+	commit("compact", compactTxn(0, "100"))
+	if len(settled.waited) != 0 {
+		t.Errorf("the transactions of kube-apiserver have waited for the settled revisions %v, want none", settled.waited)
+	}
+}
