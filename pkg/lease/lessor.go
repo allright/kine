@@ -63,7 +63,17 @@ func (l *Lessor) Renew(ctx context.Context, id int64) (int64, error) {
 	if record == nil {
 		return 0, nil
 	}
-	return 0, errors.New("lease keep alive is not supported")
+	ttl, err := recordTTL(record)
+	if err != nil {
+		return 0, err
+	}
+	// the condition keeps a lease that was revoked meanwhile from coming back
+	if _, _, renewed, err := l.storage.Update(ctx, record.Key, record.Value, record.ModRevision, 0); err != nil {
+		return 0, err
+	} else if !renewed {
+		return 0, errors.New("lease keep alive is not supported")
+	}
+	return ttl, nil
 }
 
 func (l *Lessor) Revoke(ctx context.Context, id int64) error {
