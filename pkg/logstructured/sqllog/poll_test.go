@@ -517,3 +517,45 @@ func TestSettledRevisionFailsWithoutPoll(t *testing.T) {
 		}
 	})
 }
+
+// startedLog starts a log over db the way a driver does, by Start, and stops
+// and awaits it when the test ends.
+func startedLog(t *testing.T, db *fakedb.DB, cfg drivers.Config) (*SQLLog, error) {
+	t.Helper()
+	ctx, cancel := context.WithCancel(t.Context())
+	wg := &sync.WaitGroup{}
+	cfg.PollInterval = time.Second
+	cfg.PollBatchSize = 500
+	cfg.CompactBatchSize = 1000
+	s := New(db, wg, &cfg)
+	err := s.Start(ctx)
+	t.Cleanup(func() {
+		cancel()
+		wg.Wait()
+	})
+	return s, err
+}
+
+// TestPollStartsWithTheLog: the log is started and no watch is opened.
+// SettledRevision answers once the log that was there is read, and WaitSettled
+// returns for a row written later.
+func TestPollStartsWithTheLog(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		db := fakedb.New(t)
+		db.PutRange(1, 9)
+		s, err := startedLog(t, db, drivers.Config{})
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		if rev, err := s.SettledRevision(t.Context()); err != nil || rev != 9 {
+			t.Fatalf("SettledRevision of a started log is %d, %v; want 9", rev, err)
+		}
+		db.Put(10)
+		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+		defer cancel()
+		if err := s.WaitSettled(ctx, 10); err != nil {
+			t.Fatalf("WaitSettled(10) returned %v, want nil within 5s of the row", err)
+		}
+	})
+}
