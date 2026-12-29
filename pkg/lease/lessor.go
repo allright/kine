@@ -22,8 +22,17 @@ const grantAttempts = 10
 // time to live.
 const maxTTL = server.FirstLeaseID - 1
 
+// renewAttempts is how many times Renew tries to write the record while
+// other writers get ahead of it.
+const renewAttempts = 5
+
 // errNoFreeID is returned by Grant when every number it tried is taken.
 var errNoFreeID = status.Error(codes.Unavailable, "etcdserver: no free lease ID found")
+
+// errRenewOvertaken is returned by Renew when other writers of the record
+// got ahead of every try. It is an error and not a time to live of 0: the
+// lease is there.
+var errRenewOvertaken = status.Error(codes.Unavailable, "etcdserver: lease renewal overtaken by other renewals")
 
 // Lessor grants, renews and revokes leases.
 type Lessor struct {
@@ -56,24 +65,30 @@ func (l *Lessor) Grant(ctx context.Context, ttl int64) (int64, error) {
 }
 
 func (l *Lessor) Renew(ctx context.Context, id int64) (int64, error) {
-	_, record, err := l.storage.Get(ctx, recordKey(id), 0, false)
-	if err != nil {
-		return 0, err
+	key := recordKey(id)
+	for range renewAttempts {
+		_, record, err := l.storage.Get(ctx, key, 0, false)
+		if err != nil {
+			return 0, err
+		}
+		if record == nil {
+			return 0, nil
+		}
+		ttl, err := recordTTL(record)
+		if err != nil {
+			return 0, err
+		}
+		// the condition keeps a lease that was revoked meanwhile from coming back
+		_, _, renewed, err := l.storage.Update(ctx, key, record.Value, record.ModRevision, 0)
+		if err != nil {
+			return 0, err
+		}
+		if renewed {
+			return ttl, nil
+		}
+		// another writer got to the record first: see what it is now
 	}
-	if record == nil {
-		return 0, nil
-	}
-	ttl, err := recordTTL(record)
-	if err != nil {
-		return 0, err
-	}
-	// the condition keeps a lease that was revoked meanwhile from coming back
-	if _, _, renewed, err := l.storage.Update(ctx, record.Key, record.Value, record.ModRevision, 0); err != nil {
-		return 0, err
-	} else if !renewed {
-		return 0, errors.New("lease keep alive is not supported")
-	}
-	return ttl, nil
+	return 0, errRenewOvertaken
 }
 
 func (l *Lessor) Revoke(ctx context.Context, id int64) error {
