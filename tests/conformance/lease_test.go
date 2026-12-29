@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"go.etcd.io/etcd/api/v3/etcdserverpb"
+	"go.etcd.io/etcd/api/v3/v3rpc/rpctypes"
 	clientv3 "go.etcd.io/etcd/client/v3"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -149,7 +150,30 @@ func TestKeepAliveUnknownLeaseReturnsZeroTTL(t *testing.T) {
 // The revoke of a lease that was never granted, and the second revoke of a
 // granted one, fail with ErrLeaseNotFound.
 func TestRevokeUnknownLease(t *testing.T) {
-	t.Skip("TODO: not written yet")
+	conform(t, func(t testing.TB, c *clientv3.Client) {
+		ctx := requestContext(t)
+
+		// 60 is what kine used to give for a lease of 60 seconds
+		for _, id := range []clientv3.LeaseID{60, 1<<30 + 12345} {
+			if _, err := c.Revoke(ctx, id); err != rpctypes.ErrLeaseNotFound {
+				t.Errorf("revoke of the lease %d that was never granted: error %v, want %v", id, err, rpctypes.ErrLeaseNotFound)
+			}
+		}
+
+		lease, err := c.Grant(ctx, 60)
+		if err != nil {
+			t.Fatalf("lease grant: %v", err)
+		}
+		if _, err := c.Revoke(ctx, lease.ID); err != nil {
+			t.Fatalf("revoke of the granted lease: %v", err)
+		}
+		if _, err := c.Revoke(ctx, lease.ID); err != rpctypes.ErrLeaseNotFound {
+			t.Errorf("second revoke of the lease: error %v, want %v", err, rpctypes.ErrLeaseNotFound)
+		}
+		if answer, err := c.KeepAliveOnce(ctx, lease.ID); err != rpctypes.ErrLeaseNotFound {
+			t.Errorf("keep alive of the revoked lease: answer %v, error %v, want %v", answer, err, rpctypes.ErrLeaseNotFound)
+		}
+	})
 }
 
 // A lease of 2 seconds that nobody keeps alive ends: its keep alive is
