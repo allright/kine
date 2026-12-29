@@ -57,6 +57,8 @@ func (l *Lessor) follow(ctx context.Context) error {
 	}
 	revision = min(revision, keysRevision)
 	l.confirmAllOrphans(ctx)
+	// the lists have every key and lease written up to the revision
+	l.advance(revision)
 
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
