@@ -201,6 +201,15 @@ func (s *failingStorage) Delete(context.Context, string, int64) (int64, *server.
 	return 0, nil, false, s.err
 }
 
+// The renewal of a lease that has no record is answered with a time to live
+// of 0 and no error.
+func TestRenewMissingLeaseReturnsZero(t *testing.T) {
+	ttl, err := New(newStorage(t)).Renew(t.Context(), server.FirstLeaseID+5)
+	if err != nil || ttl != 0 {
+		t.Errorf("renew: time to live %d, error %v, want 0 and no error", ttl, err)
+	}
+}
+
 // The storage answers with an error: Renew returns an error and never a
 // time to live.
 func TestRenewDuringOutageReturnsError(t *testing.T) {
