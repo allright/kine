@@ -57,6 +57,14 @@ var errRenewOvertaken = status.Error(codes.Unavailable, "etcdserver: lease renew
 // ahead of every try: the lease is still there.
 var errRevokeOvertaken = status.Error(codes.Unavailable, "etcdserver: lease revoke overtaken by renewals")
 
+// errKeysNotSeen is returned by Revoke when the lease is ended and the
+// caller has stopped waiting before the lessor got the events up to the end
+// of the lease: a key of the lease it has not seen yet is deleted when its
+// event comes, after this answer.
+func errKeysNotSeen(cause error) error {
+	return status.Errorf(status.FromContextError(cause).Code(), "etcdserver: lease is revoked, but its keys are not all seen deleted yet: %v", cause)
+}
+
 // Lessor grants, renews and revokes leases, and ends the ones that are not
 // renewed in their time to live.
 type Lessor struct {
@@ -82,6 +90,13 @@ type Lessor struct {
 	// reconciled is the revision up to which the last reconcile has read
 	// the leases.
 	reconciled int64
+	// following tells that Run was called: the lessor gets the events.
+	following bool
+	// applied is the revision up to which the lessor has taken note of the
+	// writes of the storage.
+	applied int64
+	// waits are the callers that wait for applied to get to a revision.
+	waits []revisionWait
 	// orphaned are the leases ended by another kine that had keys then,
 	// with the time at which the lessor looks at what is left of them.
 	orphaned map[int64]time.Time
@@ -117,6 +132,9 @@ func New(storage server.Backend) *Lessor {
 // Run follows the leases of the storage and ends the ones that are not
 // renewed, until the context is done.
 func (l *Lessor) Run(ctx context.Context) {
+	l.mu.Lock()
+	l.following = true
+	l.mu.Unlock()
 	var expiry sync.WaitGroup
 	expiry.Go(func() { l.runExpiry(ctx) })
 	l.runFeed(ctx)
@@ -204,7 +222,11 @@ func (l *Lessor) Revoke(ctx context.Context, id int64) error {
 		if revoked {
 			// not left to the watch: the lease does not count as live any more
 			l.gone(id, revision)
-			// the keys a delete has failed for, or written meanwhile
+			// a key written through another kine may be on its way here
+			if err := l.waitApplied(ctx, revision); err != nil {
+				return errKeysNotSeen(err)
+			}
+			// the keys a delete has failed for, or seen meanwhile
 			l.deleteKeys(ctx, l.keysOf(id))
 			return nil
 		}

@@ -84,6 +84,7 @@ func (l *Lessor) follow(ctx context.Context) error {
 			for _, event := range batch.Events {
 				l.apply(ctx, event)
 			}
+			l.advance(lastRevision(batch))
 		}
 	}
 }
@@ -229,4 +230,66 @@ func (l *Lessor) note(record *server.KeyValue) (id int64, ok bool) {
 	}
 	l.observe(id, ttl, record.ModRevision)
 	return id, true
+}
+
+// revisionWait is a caller that waits until the lessor has taken note of
+// the writes up to the revision.
+type revisionWait struct {
+	revision int64
+	reached  chan struct{}
+}
+
+// lastRevision returns the revision of the last event of the batch, 0 for a
+// batch without events.
+func lastRevision(batch server.EventBatch) int64 {
+	if len(batch.Events) == 0 {
+		return 0
+	}
+	last := batch.Events[len(batch.Events)-1]
+	if last == nil || last.KV == nil {
+		return 0
+	}
+	return last.KV.ModRevision
+}
+
+// advance takes note that the lessor has every write up to the revision,
+// and lets go the callers that have waited for it.
+func (l *Lessor) advance(revision int64) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if revision <= l.applied {
+		return
+	}
+	l.applied = revision
+	waiting := l.waits[:0]
+	for _, wait := range l.waits {
+		if wait.revision <= revision {
+			close(wait.reached)
+			continue
+		}
+		waiting = append(waiting, wait)
+	}
+	clear(l.waits[len(waiting):])
+	l.waits = waiting
+}
+
+// waitApplied returns when the lessor has taken note of the writes up to
+// the revision: of every key written under a lease before the lease was
+// ended at that revision. A lessor that is not run gets no events and has
+// nothing to wait for. The only error is the one of the context.
+func (l *Lessor) waitApplied(ctx context.Context, revision int64) error {
+	l.mu.Lock()
+	if !l.following || l.applied >= revision {
+		l.mu.Unlock()
+		return nil
+	}
+	wait := revisionWait{revision: revision, reached: make(chan struct{})}
+	l.waits = append(l.waits, wait)
+	l.mu.Unlock()
+	select {
+	case <-wait.reached:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
 }
