@@ -168,11 +168,13 @@ func (l *Lessor) Revoke(ctx context.Context, id int64) error {
 		return server.ErrLeaseNotFound
 	}
 	for range revokeAttempts {
-		_, record, revoked, err := l.storage.Delete(ctx, recordKey(id), 0)
+		revision, record, revoked, err := l.storage.Delete(ctx, recordKey(id), 0)
 		if err != nil {
 			return err
 		}
 		if revoked {
+			// not left to the watch: the lease does not count as live any more
+			l.forget(id, revision)
 			return nil
 		}
 		if record == nil {
