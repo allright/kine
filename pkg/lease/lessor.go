@@ -202,3 +202,30 @@ func (l *Lessor) Revoke(ctx context.Context, id int64) error {
 	}
 	return errRevokeOvertaken
 }
+
+// Exists tells whether the lease is there: by what the lessor knows, and
+// for a lease it does not know by one read of the storage. A lease found
+// there was only missed, it is taken with its whole time to live. A number
+// of the old kind is the time to live of one key, not a lease.
+func (l *Lessor) Exists(ctx context.Context, id int64) (bool, error) {
+	if server.IsLegacyLease(id) {
+		return false, nil
+	}
+	if l.knows(id) {
+		return true, nil
+	}
+	_, record, err := l.storage.Get(ctx, recordKey(id), 0, false)
+	if err != nil || record == nil {
+		return false, err
+	}
+	l.note(record)
+	return true, nil
+}
+
+// knows tells whether the lease is in the memory of the lessor.
+func (l *Lessor) knows(id int64) bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	_, known := l.leases[id]
+	return known
+}
