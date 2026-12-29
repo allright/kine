@@ -181,6 +181,8 @@ func (l *Lessor) Revoke(ctx context.Context, id int64) error {
 	if server.IsLegacyLease(id) {
 		return server.ErrLeaseNotFound
 	}
+	// the keys first: who sees the lease gone finds no key of it
+	l.deleteKeys(ctx, l.keysOf(id))
 	for range revokeAttempts {
 		revision, record, revoked, err := l.storage.Delete(ctx, recordKey(id), 0)
 		if err != nil {
