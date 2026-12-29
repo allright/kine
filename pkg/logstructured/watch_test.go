@@ -186,3 +186,44 @@ func TestWatchFromZeroStartsAtSettledRevision(t *testing.T) {
 		wantReceived(t, receivedWithin(t, wr, 5*time.Second), 10, 12)
 	})
 }
+
+// TestSettledCallsPassToTheLog: the backend passes WaitSettled and
+// SettledRevision to a log that keeps a settled revision. Over a log that does
+// not, nothing is waited for and the settled revision is the current one.
+func TestSettledCallsPassToTheLog(t *testing.T) {
+	waiterOf := func(l *LogStructured) server.RevisionWaiter {
+		t.Helper()
+		waiter, ok := any(l).(server.RevisionWaiter)
+		if !ok {
+			t.Fatal("LogStructured does not implement server.RevisionWaiter")
+		}
+		return waiter
+	}
+	t.Run("log without a settled revision", func(t *testing.T) {
+		waiter := waiterOf(New(&unavailableLog{}))
+		if err := waiter.WaitSettled(t.Context(), 100); err != nil {
+			t.Errorf("WaitSettled returned %v, want nil", err)
+		}
+		if rev, err := waiter.SettledRevision(t.Context()); err != nil || rev != 1 {
+			t.Errorf("SettledRevision is %d, %v; want 1, the current revision", rev, err)
+		}
+	})
+	t.Run("log with a settled revision", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			db := fakedb.New(t)
+			waiter := waiterOf(standOnGap(t, db, 11))
+			if rev, err := waiter.SettledRevision(t.Context()); err != nil || rev != 9 {
+				t.Errorf("SettledRevision is %d, %v; want 9", rev, err)
+			}
+			ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+			defer cancel()
+			if err := waiter.WaitSettled(ctx, 11); !errors.Is(err, context.DeadlineExceeded) {
+				t.Errorf("WaitSettled(11) on the gap 10 returned %v, want the deadline error", err)
+			}
+			db.Put(10)
+			if err := waiter.WaitSettled(t.Context(), 11); err != nil {
+				t.Errorf("WaitSettled(11) returned %v after row 10 appeared", err)
+			}
+		})
+	})
+}

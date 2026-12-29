@@ -475,3 +475,45 @@ func TestNoStopWhenPollAdvancesDuringCheck(t *testing.T) {
 		})
 	}
 }
+
+// TestSettledRevisionFailsWithoutPoll: the poll loop is not running, because
+// it could not start or has stopped. SettledRevision returns an error at once
+// instead of waiting for a pass nobody makes.
+func TestSettledRevisionFailsWithoutPoll(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		db := fakedb.New(t)
+		db.PutRange(1, 9)
+		wg := &sync.WaitGroup{}
+		s := New(db, wg, &drivers.Config{PollInterval: time.Second, PollBatchSize: 500})
+		start := time.Now()
+		wantNoPoll := func(when string) {
+			t.Helper()
+			ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+			defer cancel()
+			_, err := s.SettledRevision(ctx)
+			if err == nil || errors.Is(err, context.DeadlineExceeded) {
+				t.Errorf("SettledRevision %s returned %v, want an error at once", when, err)
+			}
+		}
+		wantNoPoll("before the poll started")
+
+		ctx, cancel := context.WithCancel(t.Context())
+		s.ctx = ctx
+		events, err := s.startWatch()
+		if err != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(5 * time.Second)
+		if rev, err := s.SettledRevision(t.Context()); err != nil || rev != 9 {
+			t.Errorf("SettledRevision of a running poll is %d, %v; want 9", rev, err)
+		}
+		cancel()
+		for range events {
+		}
+		wg.Wait()
+		wantNoPoll("after the poll stopped")
+		if waited := time.Since(start); waited != 5*time.Second {
+			t.Errorf("the test took %v, want 5s: SettledRevision waited", waited)
+		}
+	})
+}
