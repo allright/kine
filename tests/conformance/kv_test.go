@@ -193,7 +193,30 @@ func TestGetMaxCreateRevision(t *testing.T) {
 // A key is deleted without any condition: the answer says one key was
 // deleted, the key is gone and a watch gets the delete event.
 func TestDeleteSingleKey(t *testing.T) {
-	t.Skip("TODO: plain delete of one key")
+	conform(t, func(t testing.TB, c *clientv3.Client) {
+		const key = "/conformance/released"
+
+		put(t, c, key, "one")
+		written := put(t, c, key, "two")
+		events := watchEvents{watch: c.Watch(requestContext(t), key, clientv3.WithRev(written+1))}
+
+		resp, err := c.Delete(requestContext(t), key)
+		if err != nil {
+			t.Fatalf("delete %s: %v", key, err)
+		}
+		if resp.Deleted != 1 || len(resp.PrevKvs) != 0 {
+			t.Errorf("deleted %d keys, previous values %v, want 1 and none", resp.Deleted, resp.PrevKvs)
+		}
+		if resp.Header.Revision <= written {
+			t.Errorf("revision of the delete = %d, want greater than %d of the last write", resp.Header.Revision, written)
+		}
+		checkRange(t, c, key, nil)
+
+		event := events.next(t, requestTimeout)
+		if event.Type != clientv3.EventTypeDelete || string(event.Kv.Key) != key || event.Kv.ModRevision != resp.Header.Revision {
+			t.Errorf("event = %s of %s at revision %d, want DELETE of %s at %d", event.Type, event.Kv.Key, event.Kv.ModRevision, key, resp.Header.Revision)
+		}
+	})
 }
 
 // A key that does not exist is deleted: no key is reported as deleted, and
