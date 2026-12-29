@@ -6,6 +6,7 @@ import (
 	"github.com/sirupsen/logrus"
 	"go.etcd.io/etcd/api/v3/etcdserverpb"
 	"go.etcd.io/etcd/api/v3/mvccpb"
+	"go.etcd.io/etcd/api/v3/v3rpc/rpctypes"
 )
 
 func isDelete(txn *etcdserverpb.TxnRequest) (int64, []string, bool, bool, bool) {
@@ -46,6 +47,10 @@ func isDelete(txn *etcdserverpb.TxnRequest) (int64, []string, bool, bool, bool) 
 
 // DeleteRange deletes a single key without any condition.
 func (l *LimitedServer) DeleteRange(ctx context.Context, r *etcdserverpb.DeleteRangeRequest) (*etcdserverpb.DeleteRangeResponse, error) {
+	if len(r.Key) == 0 {
+		return nil, rpctypes.ErrGRPCEmptyKey
+	}
+
 	for {
 		resp, err := l.deleteSingle(ctx, string(r.Key), 0, r.PrevKv, true)
 		if err != nil {
