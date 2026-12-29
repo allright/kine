@@ -3,6 +3,7 @@ package lease
 import (
 	"context"
 	"errors"
+	"fmt"
 	"time"
 
 	"github.com/k3s-io/kine/pkg/server"
@@ -31,7 +32,7 @@ func (l *Lessor) runFeed(ctx context.Context) {
 		if ctx.Err() != nil {
 			return
 		}
-		logrus.Warnf("Lease feed stopped, the leases are read again in %s: %v", retryInterval, err)
+		l.storageFailed(ctx, fmt.Errorf("the feed of the leases has stopped, the leases are read again: %w", err))
 		select {
 		case <-ctx.Done():
 			return
@@ -111,6 +112,7 @@ func (l *Lessor) readAll(ctx context.Context) (int64, error) {
 	if err != nil {
 		return 0, err
 	}
+	l.storageAnswered()
 	if isSettled {
 		revision = min(revision, settled)
 	}

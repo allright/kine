@@ -163,12 +163,16 @@ func (l *Lessor) endedSince(id, revision int64) bool {
 func (l *Lessor) runExpiry(ctx context.Context) {
 	for {
 		expired, wait, queued := l.takeDue()
-		for _, e := range expired {
+		for i, e := range expired {
 			if e.orphaned {
 				l.confirmLater(e.id)
 				continue
 			}
-			l.end(ctx, e)
+			if !l.end(ctx, e) {
+				// the storage is down: the others do not ask it as well
+				l.putOff(expired[i+1:])
+				break
+			}
 		}
 		if len(expired) > 0 {
 			// ending them took time: look at the queue again
@@ -253,39 +257,52 @@ func (l *Lessor) enqueue(entry due) {
 // or lost on its way, has moved the record on: the delete does not go
 // through and the lease gets its whole time to live again. A delete refused
 // with the record still at that revision is tried again: nobody has renewed
-// the lease.
-func (l *Lessor) end(ctx context.Context, e expiring) {
+// the lease. It tells whether the storage has answered.
+func (l *Lessor) end(ctx context.Context, e expiring) (answered bool) {
 	request, cancel := withDeadline(ctx)
 	revision, record, ended, err := l.storage.Delete(request, recordKey(e.id), e.revision)
 	cancel()
 	if err != nil {
-		if ctx.Err() == nil {
-			logrus.Warnf("Lease %d was not ended, next try in %s: %v", e.id, retryInterval, err)
-		}
+		l.storageFailed(ctx, err)
 		l.retry(e)
-		return
+		return false
 	}
+	l.storageAnswered()
 	if ended || record == nil {
 		// no record: the lease was ended, maybe by a delete of this lessor
 		// whose answer was lost
 		l.gone(e.id, revision)
 		// right after the lease, and not here: the next lease does not wait
 		l.deleteLater(l.keysOf(e.id))
-		return
+		return true
 	}
 	if record.ModRevision == e.revision {
 		// nobody has renewed the lease: the storage has not done the delete
 		logrus.Warnf("Lease %d was not ended though its record is at the revision %d the delete asked for, next try in %s", e.id, e.revision, retryInterval)
 		l.retry(e)
-		return
+		return true
 	}
 	ttl, err := recordTTL(record)
 	if err != nil {
 		l.reportBroken(e.id, record.ModRevision, err)
 		l.forget(e.id, record.ModRevision)
-		return
+		return true
 	}
 	l.restart(e.id, ttl, record.ModRevision)
+	return true
+}
+
+// putOff has the leases, whose time is up while the storage is down, looked
+// at again after the retry interval, all at one time and without a request
+// for each.
+func (l *Lessor) putOff(expired []expiring) {
+	for _, e := range expired {
+		if e.orphaned {
+			l.confirmLater(e.id)
+			continue
+		}
+		l.retry(e)
+	}
 }
 
 // retry has the lease looked at again after the retry interval, unless a

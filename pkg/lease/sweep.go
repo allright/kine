@@ -16,9 +16,15 @@ func (l *Lessor) runSweep(ctx context.Context) {
 		case <-l.sweep:
 		}
 		doomed, unconfirmed := l.takeSweep()
-		l.deleteKeys(ctx, doomed)
+		// the storage is down: what is left is looked at again after the
+		// grace period of its lease and at the reconcile
+		if !l.deleteKeys(ctx, doomed) {
+			continue
+		}
 		for _, id := range unconfirmed {
-			l.confirmOrphans(ctx, id)
+			if !l.confirmOrphans(ctx, id) {
+				break
+			}
 		}
 	}
 }

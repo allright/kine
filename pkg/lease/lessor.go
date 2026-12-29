@@ -105,6 +105,9 @@ type Lessor struct {
 	unconfirmed map[int64]struct{}
 	// sweep tells the sweep that it has work.
 	sweep chan struct{}
+	// downSince is when the storage has failed a request of the lessor and
+	// has answered none since; zero while it answers.
+	downSince time.Time
 	// orphaned are the leases ended by another kine that had keys then,
 	// with the time at which the lessor looks at what is left of them.
 	orphaned map[int64]time.Time
