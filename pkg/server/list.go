@@ -10,7 +10,8 @@ import (
 	"google.golang.org/grpc/status"
 )
 
-// maxSortedKeys bounds the keys a sorted or filtered list reads into memory.
+// maxSortedKeys bounds the keys of a sorted or filtered list. A larger range is
+// refused; a backend that ignores the limit has read it into memory by then.
 const maxSortedKeys = 10000
 
 func (l *LimitedServer) list(ctx context.Context, r *etcdserverpb.RangeRequest) (*RangeResponse, error) {
