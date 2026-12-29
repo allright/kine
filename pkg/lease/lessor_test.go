@@ -408,6 +408,31 @@ func (s *racingStorage) Update(ctx context.Context, key string, value []byte, re
 	return s.Backend.Update(ctx, key, value, revision, lease)
 }
 
+// The revoke of a lease deletes its record. A lease without a record, never
+// granted or revoked before, is answered with ErrLeaseNotFound.
+func TestRevokeDeletesRecord(t *testing.T) {
+	ctx := t.Context()
+	storage := newStorage(t)
+	lessor := New(storage)
+	id, err := lessor.Grant(ctx, 60)
+	if err != nil {
+		t.Fatalf("grant: %v", err)
+	}
+
+	if err := lessor.Revoke(ctx, id); err != nil {
+		t.Fatalf("revoke: %v", err)
+	}
+	if left := stored(ctx, t, storage, id); left != nil {
+		t.Errorf("record %v is left after the revoke", left)
+	}
+	if err := lessor.Revoke(ctx, id); !errors.Is(err, server.ErrLeaseNotFound) {
+		t.Errorf("second revoke: error %v, want %v", err, server.ErrLeaseNotFound)
+	}
+	if err := lessor.Revoke(ctx, id+1); !errors.Is(err, server.ErrLeaseNotFound) {
+		t.Errorf("revoke of a lease that was never granted: error %v, want %v", err, server.ErrLeaseNotFound)
+	}
+}
+
 // The lease number 60, below 1<<30: Renew answers with a time to live of 0,
 // Revoke with ErrLeaseNotFound, and the storage gets no request.
 func TestLegacyIDIsNotRenewedOrRevoked(t *testing.T) {
