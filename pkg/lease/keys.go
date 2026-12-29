@@ -212,8 +212,9 @@ func (l *Lessor) keysOf(id int64) map[string]int64 {
 // deleteKeys deletes the keys of a lease that has ended, each on the
 // condition that it is still at the revision it was under the lease at: a
 // key written again since, under another lease or under none, stays. A key
-// the storage did not delete stays in the memory, and the reconcile tries
-// again.
+// the storage did not delete stays in the memory: it is tried again when
+// the lessor looks at what is left of the lease, after the grace period and
+// at every reconcile.
 func (l *Lessor) deleteKeys(ctx context.Context, keys map[string]int64) {
 	for _, key := range slices.Sorted(maps.Keys(keys)) {
 		revision := keys[key]
@@ -222,12 +223,12 @@ func (l *Lessor) deleteKeys(ctx context.Context, keys map[string]int64) {
 		cancel()
 		if err != nil {
 			if ctx.Err() == nil {
-				logrus.Warnf("Key %s of an ended lease was not deleted, next try at the reconcile: %v", key, err)
+				logrus.Warnf("Key %s of an ended lease was not deleted, it is tried again: %v", key, err)
 			}
 			continue
 		}
 		if !deleted && current != nil && current.ModRevision == revision {
-			logrus.Warnf("Key %s of an ended lease was not deleted though it is at the revision %d the delete asked for, next try at the reconcile", key, revision)
+			logrus.Warnf("Key %s of an ended lease was not deleted though it is at the revision %d the delete asked for, it is tried again", key, revision)
 			continue
 		}
 		l.release(key, revision)
