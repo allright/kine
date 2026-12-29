@@ -97,9 +97,6 @@ func TestKnownListsMatchReadme(t *testing.T) {
 	if got, want := documented["## Known differences from etcd"], slices.Sorted(maps.Keys(knownDifferences)); !slices.Equal(got, want) {
 		t.Errorf("README.md lists the differences %q, knownDifferences has %q", got, want)
 	}
-	if got, want := documented["## Known data races in kine"], slices.Sorted(maps.Keys(knownDataRaces)); !slices.Equal(got, want) {
-		t.Errorf("README.md lists the data races %q, knownDataRaces has %q", got, want)
-	}
 }
 
 // readmeTests returns the sorted test names of the table rows of every
