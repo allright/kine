@@ -2,6 +2,7 @@ package server_test
 
 import (
 	"context"
+	"errors"
 	"sync"
 	"testing"
 
@@ -9,6 +10,8 @@ import (
 	"github.com/k3s-io/kine/pkg/drivers/memory"
 	"github.com/k3s-io/kine/pkg/server"
 	"go.etcd.io/etcd/api/v3/etcdserverpb"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 )
 
 // overtakenBackend lets another client update the key between the read and the
@@ -54,5 +57,16 @@ func TestDeleteRangeOvertakenByUpdate(t *testing.T) {
 	}
 	if _, left, err := mem.Get(ctx, "/a", 0, false); err != nil || left != nil {
 		t.Errorf("after the delete: key %v, error %v, want no key", left, err)
+	}
+}
+
+// Only a single key can be deleted: a range is refused as before.
+func TestDeleteRangeOfKeysRefused(t *testing.T) {
+	// no backend: a request that is let through panics
+	kv := server.New(nil, "", 0, "")
+
+	_, err := kv.DeleteRange(t.Context(), &etcdserverpb.DeleteRangeRequest{Key: []byte("/a/"), RangeEnd: []byte("/a0")})
+	if want := status.Error(codes.Unimplemented, "delete is not implemented by kine"); !errors.Is(err, want) {
+		t.Errorf("error = %v, want %v", err, want)
 	}
 }

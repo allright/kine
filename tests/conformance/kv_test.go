@@ -154,6 +154,23 @@ func TestRangeCountWithLimit(t *testing.T) {
 	})
 }
 
+// A range sorted by create revision is read at an earlier revision: a key
+// deleted since is returned, a key created since is not.
+func TestRangeSortAtRevision(t *testing.T) {
+	conform(t, func(t testing.TB, c *clientv3.Client) {
+		const prefix = "/conformance/earlier/"
+
+		put(t, c, prefix+"b", "first")
+		earlier := put(t, c, prefix+"a", "second")
+		put(t, c, prefix+"c", "third")
+		remove(t, c, prefix+"b")
+
+		sorted := []clientv3.OpOption{clientv3.WithPrefix(), clientv3.WithSort(clientv3.SortByCreateRevision, clientv3.SortAscend)}
+		checkRange(t, c, prefix, []string{prefix + "b", prefix + "a"}, append(sorted, clientv3.WithRev(earlier))...)
+		checkRange(t, c, prefix, []string{prefix + "a", prefix + "c"}, sorted...)
+	})
+}
+
 // Three keys created out of the order of their names are filtered by create
 // revision without a sort: the keys left are in the order of their names.
 func TestRangeMaxCreateRevisionUnsorted(t *testing.T) {
