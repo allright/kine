@@ -241,3 +241,26 @@ func TestDeleteMissingKey(t *testing.T) {
 		checkMissing("already deleted")
 	})
 }
+
+// A key is deleted with a request for its previous value: the answer holds
+// the key as it was before the delete.
+func TestDeleteReturnsPreviousValue(t *testing.T) {
+	conform(t, func(t testing.TB, c *clientv3.Client) {
+		const key = "/conformance/previous"
+
+		created := put(t, c, key, "one")
+		written := put(t, c, key, "two")
+
+		resp, err := c.Delete(requestContext(t), key, clientv3.WithPrevKV())
+		if err != nil {
+			t.Fatalf("delete %s: %v", key, err)
+		}
+		if resp.Deleted != 1 || len(resp.PrevKvs) != 1 {
+			t.Fatalf("deleted %d keys, previous values %v, want one of each", resp.Deleted, resp.PrevKvs)
+		}
+		previous := resp.PrevKvs[0]
+		if string(previous.Key) != key || string(previous.Value) != "two" || previous.CreateRevision != created || previous.ModRevision != written {
+			t.Errorf("previous value = %v, want %s = two, created at %d, written at %d", previous, key, created, written)
+		}
+	})
+}
