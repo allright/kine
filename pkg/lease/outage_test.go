@@ -38,9 +38,9 @@ func (s *countedOutage) Delete(ctx context.Context, key string, revision int64) 
 // look at the three keys of a lease ended elsewhere, and over a reconcile.
 // The log has one warning for the whole outage and one line when it is
 // over, not a line for every lease and key at every try. The lessor asks
-// the storage once a second, not once for every lease: the question about
-// the lease of the keys fails and the keys are left, and one failed end of
-// a lease puts off the other two. The keys are deleted within a second
+// the storage once a second about the leases whose time is up and once a
+// second about the lease of the keys, not once for every lease and key:
+// one failed end of a lease puts off the other two. The keys are deleted within a second
 // after the storage is back, and the leases 5 seconds after its first
 // answer: nobody could renew them meanwhile.
 func TestStorageOutageIsReportedOnceAndAskedOncePerSecond(t *testing.T) {
@@ -77,10 +77,10 @@ func TestStorageOutageIsReportedOnceAndAskedOncePerSecond(t *testing.T) {
 		storage.down.Store(true)
 
 		sleepUntil(t, start, 64*time.Second+500*time.Millisecond)
-		// the lease of the keys at 6 s: 1 question; the leases from 10 s to
-		// 64 s: 55 tries, a delete and then questions
-		if requests := storage.requests.Load(); requests != 56 {
-			t.Errorf("%d requests were sent to the storage while it was down, want 56", requests)
+		// the lease of the keys from 6 s to 64 s: 59 questions; the leases
+		// from 10 s to 64 s: 55 tries, a delete and then questions
+		if requests := storage.requests.Load(); requests != 114 {
+			t.Errorf("%d requests were sent to the storage while it was down, want 114", requests)
 		}
 		const back = "The storage answers the lessor again after 59s"
 		want := []string{"The storage has failed a request of the lessor: leases are not ended and their keys are not deleted until it answers, it is asked again every 1s: storage is down"}
