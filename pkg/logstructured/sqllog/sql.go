@@ -23,6 +23,11 @@ import (
 
 const minCompactBatchSize = 100
 
+// fillTimeout bounds one attempt to fill a missing revision. An attempt that
+// runs out is not an answer: the poll loop reads the log again and retries, so
+// a hung connection is given up and a row that appeared meanwhile is seen.
+const fillTimeout = 2 * time.Second
+
 type SQLLog struct {
 	sync.RWMutex
 
@@ -32,6 +37,7 @@ type SQLLog struct {
 	ctx                   context.Context
 	notify                chan int64
 	currentRev            atomic.Int64
+	settled               settledRevision
 	compactInterval       time.Duration
 	compactIntervalJitter int
 	compactTimeout        time.Duration
@@ -539,6 +545,7 @@ func (s *SQLLog) startWatch() (chan server.EventBatch, error) {
 	// kine servers wrote before the watch started, until the poll loop reads a
 	// newer row.
 	s.advanceCurrentRev(pollStart)
+	s.settled.advance(pollStart, true)
 
 	c := make(chan server.EventBatch)
 	s.wg.Add(1)
@@ -649,7 +656,7 @@ func (s *SQLLog) poll(result chan server.EventBatch, pollStart int64) {
 					s.d.FillRetryDelay(s.ctx)
 					break
 				} else {
-					if err := s.d.Fill(s.ctx, next); err == nil {
+					if err := s.fill(next); err == nil {
 						if trace {
 							logrus.Tracef("FILL, revision=%d, err=%v", next, err)
 						}
@@ -688,11 +695,21 @@ func (s *SQLLog) poll(result chan server.EventBatch, pollStart int64) {
 		if saveLast {
 			s.advanceCurrentRev(rev)
 			pollRevision = rev
+			// Settle the revision before its events are sent: a watch that reads it
+			// after subscribing gets everything above it from the stream.
+			s.settled.advance(pollRevision, true)
 			if len(sequential) > 0 {
 				result <- server.EventBatch{CurrentRev: pollRevision, Events: sequential}
 			}
 		}
 	}
+}
+
+// fill asks the dialect for a fill record at a missing revision, for no longer than fillTimeout.
+func (s *SQLLog) fill(revision int64) error {
+	ctx, cancel := context.WithTimeout(s.ctx, fillTimeout)
+	defer cancel()
+	return s.d.Fill(ctx, revision)
 }
 
 // checkRevision validates that the requested revision is within the compact and current revisions
