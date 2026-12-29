@@ -80,7 +80,7 @@ func TestDeleteRangeCancelled(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 
-	resp, err := server.New(backend, "memory", 0, "").DeleteRange(ctx, &etcdserverpb.DeleteRangeRequest{Key: []byte("/a")})
+	resp, err := server.New(backend, nil, "memory", 0, "").DeleteRange(ctx, &etcdserverpb.DeleteRangeRequest{Key: []byte("/a")})
 	if !errors.Is(err, context.Canceled) {
 		t.Errorf("response %v, error %v, want %v", resp, err, context.Canceled)
 	}
@@ -103,7 +103,7 @@ func TestDeleteRangeEndlessContention(t *testing.T) {
 	defer cancel()
 	backend := &overtakenBackend{Backend: mem, races: math.MaxInt}
 
-	resp, err := server.New(backend, "memory", 0, "").DeleteRange(ctx, &etcdserverpb.DeleteRangeRequest{Key: []byte("/a")})
+	resp, err := server.New(backend, nil, "memory", 0, "").DeleteRange(ctx, &etcdserverpb.DeleteRangeRequest{Key: []byte("/a")})
 	if status.Code(err) != codes.Unavailable {
 		t.Errorf("response %v, error %v, want code %s", resp, err, codes.Unavailable)
 	}
@@ -119,7 +119,7 @@ func TestDeleteRangeEmptyKeyNotLogged(t *testing.T) {
 	t.Cleanup(func() { logrus.StandardLogger().ReplaceHooks(logrus.LevelHooks{}) })
 
 	// no backend: a request that is let through panics
-	kv := server.New(nil, "", 0, "")
+	kv := server.New(nil, nil, "", 0, "")
 	for name, end := range map[string]string{"one key": "", "range": "/a0"} {
 		if _, err := kv.DeleteRange(t.Context(), &etcdserverpb.DeleteRangeRequest{RangeEnd: []byte(end)}); !errors.Is(err, rpctypes.ErrGRPCEmptyKey) {
 			t.Errorf("%s: error = %v, want %v", name, err, rpctypes.ErrGRPCEmptyKey)

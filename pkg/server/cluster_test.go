@@ -86,7 +86,7 @@ func TestMemberUpdateBadPeerURLs(t *testing.T) {
 // Members are updated and listed at the same time: every answer holds one of
 // the given sets of addresses, whole. Meant for the race detector.
 func TestMemberUpdateConcurrent(t *testing.T) {
-	kv := server.New(nil, "http", 0, "")
+	kv := server.New(nil, nil, "http", 0, "")
 	const clients, rounds = 4, 100
 
 	var wg sync.WaitGroup
