@@ -2,6 +2,7 @@ package lease
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -528,5 +529,53 @@ func TestRevokeDeletesKeysLeftAfterRecord(t *testing.T) {
 			t.Fatalf("revoke: %v", err)
 		}
 		wantKeys(ctx, t, storage, false, "after the revoke", first, second, recordKey(id))
+	})
+}
+
+// keyDeleteRefusedOnce is a storage that refuses the first delete of a key
+// that is not the record of a lease, though the key is at the revision
+// asked for; it answers with the key as it is.
+type keyDeleteRefusedOnce struct {
+	server.Backend
+	refused bool
+}
+
+func (s *keyDeleteRefusedOnce) Delete(ctx context.Context, key string, revision int64) (int64, *server.KeyValue, bool, error) {
+	if s.refused || strings.HasPrefix(key, recordPrefix) {
+		return s.Backend.Delete(ctx, key, revision)
+	}
+	s.refused = true
+	current, kv, err := s.Backend.Get(ctx, key, 0, false)
+	return current, kv, false, err
+}
+
+// The storage refuses to delete a key of an ended lease and answers with
+// the key at the very revision asked for: nobody has written it again. The
+// lessor says so in the log and does not take the key for one that has left
+// the lease: it deletes the key when it looks at what is left of the lease,
+// after the grace period of 2 seconds.
+func TestRefusedKeyDeleteIsRetried(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx := t.Context()
+		warnings := warningLog(t)
+		inner := newStorage(t)
+		lessor := New(&keyDeleteRefusedOnce{Backend: inner})
+		lessor.jitter = 0
+		go lessor.Run(ctx)
+		synctest.Wait()
+		start := time.Now()
+
+		id := grant(ctx, t, lessor, 10)
+		const key = "/locks/a"
+		written := putUnder(ctx, t, inner, key, id)
+		sleepUntil(t, start, 12*time.Second-time.Millisecond)
+		wantKeys(ctx, t, inner, false, "after the end of the lease", recordKey(id))
+		wantKeys(ctx, t, inner, true, "after the refused delete", key)
+		want := []string{fmt.Sprintf("Key %s of an ended lease was not deleted though it is at the revision %d the delete asked for, it is tried again", key, written)}
+		if diff := cmp.Diff(want, warnings()); diff != "" {
+			t.Errorf("warnings after the refused delete (-want +got):\n%s", diff)
+		}
+		sleepUntil(t, start, 12*time.Second+time.Millisecond)
+		wantKeys(ctx, t, inner, false, "after the grace period", key)
 	})
 }
