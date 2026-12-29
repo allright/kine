@@ -3,11 +3,15 @@ package ttl
 import (
 	"context"
 	"errors"
+	"io"
+	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/sirupsen/logrus"
 	"k8s.io/client-go/util/workqueue"
 
 	"github.com/k3s-io/kine/pkg/server"
@@ -178,5 +182,73 @@ func TestHandleKeepsEntryUpdatedDuringDelete(t *testing.T) {
 
 	if e, ok := store["/k"]; !ok || e.modRevision != 2 {
 		t.Fatalf("entry after delete: got %+v, want modRevision 2", e)
+	}
+}
+
+// deleteRecorder is a backend that records the revisions it was asked to
+// delete at and refuses them, as a backend does for a rewritten key.
+type deleteRecorder struct {
+	server.Backend
+
+	revisions []int64
+}
+
+func (d *deleteRecorder) Delete(ctx context.Context, key string, revision int64) (int64, *server.KeyValue, bool, error) {
+	d.revisions = append(d.revisions, revision)
+	return 0, nil, false, nil
+}
+
+// traceHook calls fn on every trace message that starts with prefix.
+type traceHook struct {
+	prefix string
+	fn     func()
+}
+
+func (h traceHook) Levels() []logrus.Level { return []logrus.Level{logrus.TraceLevel} }
+
+func (h traceHook) Fire(e *logrus.Entry) error {
+	if strings.HasPrefix(e.Message, h.prefix) {
+		h.fn()
+	}
+	return nil
+}
+
+// TestHandleKeepsKeyRenewedBeforeDelete verifies that a key renewed right
+// after handle found its old deadline passed is not deleted at its new
+// revision.
+func TestHandleKeepsKeyRenewedBeforeDelete(t *testing.T) {
+	var mu sync.RWMutex
+	store := map[string]*entry{}
+	queue := workqueue.NewTypedDelayingQueue[string]()
+	defer queue.ShutDown()
+
+	save(&mu, store, &server.KeyValue{Key: "/k", ModRevision: 10, Lease: 0})
+	queue.Add("/k")
+
+	// The trace message is the only step between the deadline check and
+	// the delete, so that is where the key gets renewed.
+	logger := logrus.StandardLogger()
+	level, out, hooks := logger.GetLevel(), logger.Out, logger.ReplaceHooks(logrus.LevelHooks{})
+	defer func() {
+		logger.ReplaceHooks(hooks)
+		logger.SetOutput(out)
+		logger.SetLevel(level)
+	}()
+	logger.SetLevel(logrus.TraceLevel)
+	logger.SetOutput(io.Discard)
+	renewed := false
+	logger.AddHook(traceHook{prefix: "TTL delete", fn: func() {
+		renewed = true
+		save(&mu, store, &server.KeyValue{Key: "/k", ModRevision: 11, Lease: 60})
+	}})
+
+	b := &deleteRecorder{}
+	handle(t.Context(), b, &mu, queue, store)
+
+	if !renewed {
+		t.Fatal("key was not renewed: handle no longer logs before the delete")
+	}
+	if want := []int64{10}; !slices.Equal(b.revisions, want) {
+		t.Fatalf("deleted at revisions %v, want %v: the renewed key must stay", b.revisions, want)
 	}
 }
