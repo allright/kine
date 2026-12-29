@@ -1,0 +1,101 @@
+package lease
+
+import (
+	"context"
+	"strings"
+	"testing"
+	"testing/synctest"
+	"time"
+
+	"github.com/k3s-io/kine/pkg/server"
+)
+
+// leaseBlind is a storage whose watch brings no event of the record of a
+// lease, the way a lessor misses a record written while it was not looking:
+// it sees the keys and learns of the leases only by reading.
+type leaseBlind struct {
+	server.Backend
+}
+
+func (s leaseBlind) Watch(ctx context.Context, revision int64) server.WatchResult {
+	result := s.Backend.Watch(ctx, revision)
+	seen := make(chan server.EventBatch)
+	events := result.Eventc
+	go func() {
+		defer close(seen)
+		for batch := range events {
+			kept := batch
+			kept.Events = nil
+			for _, event := range batch.Events {
+				if !strings.HasPrefix(event.KV.Key, recordPrefix) {
+					kept.Events = append(kept.Events, event)
+				}
+			}
+			select {
+			case seen <- kept:
+			case <-ctx.Done():
+				return
+			}
+		}
+	}()
+	result.Eventc = seen
+	return result
+}
+
+// putUnder writes a new key under the lease number and returns its revision.
+func putUnder(ctx context.Context, t *testing.T, storage server.Backend, key string, lease int64) int64 {
+	t.Helper()
+	revision, err := storage.Create(ctx, key, []byte("value"), lease)
+	if err != nil {
+		t.Fatalf("writing %s under the lease %d: %v", key, lease, err)
+	}
+	return revision
+}
+
+// keyStored returns the key as it is in the storage, nil when it is not there.
+func keyStored(ctx context.Context, t *testing.T, storage server.Backend, key string) *server.KeyValue {
+	t.Helper()
+	_, kv, err := storage.Get(ctx, key, 0, false)
+	if err != nil {
+		t.Fatalf("reading %s: %v", key, err)
+	}
+	return kv
+}
+
+// A lease is in the storage, the lessor got no event of it, and the event of
+// a key under it comes. The lessor does not take its own memory for the
+// truth: it reads the record of the lease, leaves the key, and counts the
+// time to live of the lease from now, with the grace period of a lease
+// another kine has granted.
+func TestKeyUnderLeaseUnknownToMemoryIsKept(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx := t.Context()
+		inner := newStorage(t)
+		lessor := New(leaseBlind{inner})
+		lessor.jitter = 0
+		go lessor.Run(ctx)
+		synctest.Wait()
+		start := time.Now()
+
+		id := grant(ctx, t, New(inner), 10)
+		const key = "/locks/a"
+		written := putUnder(ctx, t, inner, key, id)
+		synctest.Wait()
+		if kv := keyStored(ctx, t, inner, key); kv == nil || kv.ModRevision != written {
+			t.Fatalf("key under a live lease is %v after its event, want it as written at the revision %d", kv, written)
+		}
+
+		// 10 s and the grace period of 2 s from the event of the key
+		sleepUntil(t, start, 12*time.Second-time.Millisecond)
+		if stored(ctx, t, inner, id) == nil {
+			t.Fatal("the lease is gone before 12 s")
+		}
+		if keyStored(ctx, t, inner, key) == nil {
+			t.Fatal("the key is gone while its lease is there")
+		}
+		sleepUntil(t, start, 12*time.Second+time.Millisecond)
+		if stored(ctx, t, inner, id) != nil {
+			t.Error("the lease is still there after 12 s: the lessor has not taken it at the event of its key")
+		}
+	})
+}
