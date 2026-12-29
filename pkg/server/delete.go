@@ -1,6 +1,7 @@
 package server
 
 import (
+	"bytes"
 	"context"
 
 	"github.com/sirupsen/logrus"
@@ -49,6 +50,12 @@ func isDelete(txn *etcdserverpb.TxnRequest) (int64, []string, bool, bool, bool) 
 func (l *LimitedServer) DeleteRange(ctx context.Context, r *etcdserverpb.DeleteRangeRequest) (*etcdserverpb.DeleteRangeResponse, error) {
 	if len(r.Key) == 0 {
 		return nil, rpctypes.ErrGRPCEmptyKey
+	}
+
+	// redirect apiserver delete to the substitute compact revision key: kine
+	// keeps its own compact revision under the original one
+	if bytes.Equal(r.Key, compactRevKey) {
+		r.Key = compactRevAPI
 	}
 
 	for {
