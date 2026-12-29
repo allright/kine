@@ -2,6 +2,7 @@ package lease
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"math"
 	"sync"
@@ -68,7 +69,51 @@ func TestGrantStoresRecord(t *testing.T) {
 // The number of a new lease is taken: the next one is tried. After 10 taken
 // numbers in a row the grant fails.
 func TestGrantRetriesOnCollision(t *testing.T) {
-	t.Skip("TODO: not written yet")
+	const taken, free = server.FirstLeaseID + 7, server.FirstLeaseID + 8
+
+	t.Run("the next number is taken", func(t *testing.T) {
+		ctx := t.Context()
+		storage := newStorage(t)
+		lessor := New(storage)
+		numbers := []int64{taken, taken, free}
+		lessor.newID = func() int64 {
+			id := numbers[0]
+			numbers = numbers[1:]
+			return id
+		}
+
+		for _, want := range []int64{taken, free} {
+			id, err := lessor.Grant(ctx, 60)
+			if err != nil || id != want {
+				t.Fatalf("grant: lease %d, error %v, want lease %d", id, err, want)
+			}
+			if stored(ctx, t, storage, id) == nil {
+				t.Errorf("no record of the lease %d", id)
+			}
+		}
+	})
+
+	t.Run("the grant fails after 10 taken numbers", func(t *testing.T) {
+		ctx := t.Context()
+		lessor := New(newStorage(t))
+		tried := 0
+		lessor.newID = func() int64 {
+			tried++
+			return taken
+		}
+		if _, err := lessor.Grant(ctx, 60); err != nil {
+			t.Fatalf("first grant: %v", err)
+		}
+
+		tried = 0
+		id, err := lessor.Grant(ctx, 60)
+		if !errors.Is(err, errNoFreeID) || id != 0 {
+			t.Errorf("grant: lease %d, error %v, want no lease and %v", id, err, errNoFreeID)
+		}
+		if tried != 10 {
+			t.Errorf("%d numbers were tried, want 10", tried)
+		}
+	})
 }
 
 // A grant with a time to live of 0, below 0, or of 1<<30 fails with
