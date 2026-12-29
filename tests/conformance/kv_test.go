@@ -112,7 +112,29 @@ func TestRangeMaxCreateRevision(t *testing.T) {
 // A range of three keys sorted by create revision with a limit of one
 // returns one key, more is true and the count is 3.
 func TestRangeCountWithLimit(t *testing.T) {
-	t.Skip("TODO: count and more of a sorted range")
+	conform(t, func(t testing.TB, c *clientv3.Client) {
+		const prefix = "/conformance/counted/"
+
+		for _, name := range []string{"b", "a", "c"} {
+			put(t, c, prefix+name, name)
+		}
+
+		resp := checkRange(t, c, prefix, []string{prefix + "b"}, clientv3.WithFirstCreate()...)
+		if !resp.More || resp.Count != 3 {
+			t.Errorf("limit below the number of keys: more %t, count %d, want true and 3", resp.More, resp.Count)
+		}
+
+		resp = checkRange(t, c, prefix, []string{prefix + "b", prefix + "a", prefix + "c"},
+			clientv3.WithPrefix(), clientv3.WithSort(clientv3.SortByCreateRevision, clientv3.SortAscend), clientv3.WithLimit(3))
+		if resp.More || resp.Count != 3 {
+			t.Errorf("limit equal to the number of keys: more %t, count %d, want false and 3", resp.More, resp.Count)
+		}
+
+		resp = checkRange(t, c, prefix, nil, append(clientv3.WithFirstCreate(), clientv3.WithCountOnly())...)
+		if resp.Count != 3 {
+			t.Errorf("count only: count %d, want 3", resp.Count)
+		}
+	})
 }
 
 // A key is deleted without any condition: the answer says one key was
