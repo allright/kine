@@ -11,9 +11,13 @@ import (
 var _ etcdserverpb.LeaseServer = (*KVServerBridge)(nil)
 
 func (s *KVServerBridge) LeaseGrant(ctx context.Context, req *etcdserverpb.LeaseGrantRequest) (*etcdserverpb.LeaseGrantResponse, error) {
+	id, err := s.lessor.Grant(ctx, req.TTL)
+	if err != nil {
+		return nil, err
+	}
 	return &etcdserverpb.LeaseGrantResponse{
 		Header: &etcdserverpb.ResponseHeader{},
-		ID:     req.TTL,
+		ID:     id,
 		TTL:    req.TTL,
 	}, nil
 }

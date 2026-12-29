@@ -124,7 +124,7 @@ func TestRangeUnsupportedSortStillRejected(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			tt.request.Key, tt.request.RangeEnd = []byte("/a/"), []byte("/a0")
 			// no backend: a request that is let through panics
-			_, err := New(nil, "", 0, "").Range(t.Context(), tt.request)
+			_, err := New(nil, nil, "", 0, "").Range(t.Context(), tt.request)
 			if want := unsupported(tt.field); !errors.Is(err, want) {
 				t.Errorf("error = %v, want %v", err, want)
 			}
@@ -146,7 +146,7 @@ func TestListSortedRefusesHugeRange(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			backend := &hugeBackend{keys: tt.keys}
-			resp, err := New(backend, "", 0, "").Range(t.Context(), &etcdserverpb.RangeRequest{
+			resp, err := New(backend, nil, "", 0, "").Range(t.Context(), &etcdserverpb.RangeRequest{
 				Key:        []byte("/a/"),
 				RangeEnd:   []byte("/a0"),
 				Limit:      1,

@@ -46,7 +46,7 @@ func TestDeleteRangeOvertakenByUpdate(t *testing.T) {
 	if _, err := mem.Create(ctx, "/a", []byte("old"), 0); err != nil {
 		t.Fatal(err)
 	}
-	kv := server.New(&overtakenBackend{Backend: mem, races: 2}, "memory", 0, "")
+	kv := server.New(&overtakenBackend{Backend: mem, races: 2}, nil, "memory", 0, "")
 
 	resp, err := kv.DeleteRange(ctx, &etcdserverpb.DeleteRangeRequest{Key: []byte("/a")})
 	if err != nil {
@@ -63,7 +63,7 @@ func TestDeleteRangeOvertakenByUpdate(t *testing.T) {
 // Only a single key can be deleted: a range is refused as before.
 func TestDeleteRangeOfKeysRefused(t *testing.T) {
 	// no backend: a request that is let through panics
-	kv := server.New(nil, "", 0, "")
+	kv := server.New(nil, nil, "", 0, "")
 
 	_, err := kv.DeleteRange(t.Context(), &etcdserverpb.DeleteRangeRequest{Key: []byte("/a/"), RangeEnd: []byte("/a0")})
 	if want := status.Error(codes.Unimplemented, "delete is not implemented by kine"); !errors.Is(err, want) {

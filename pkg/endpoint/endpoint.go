@@ -13,6 +13,7 @@ import (
 
 	"github.com/k3s-io/kine/pkg/drivers"
 	"github.com/k3s-io/kine/pkg/drivers/generic"
+	"github.com/k3s-io/kine/pkg/lease"
 	"github.com/k3s-io/kine/pkg/metrics"
 	"github.com/k3s-io/kine/pkg/server"
 	"github.com/k3s-io/kine/pkg/tls"
@@ -147,7 +148,7 @@ func Listen(ctx context.Context, config Config) (etcd ETCDConfig, rerr error) {
 	}
 
 	// set up GRPC server and register services
-	b := server.New(backend, endpointScheme(config), config.NotifyInterval, config.EmulatedETCDVersion)
+	b := server.New(backend, lease.New(backend), endpointScheme(config), config.NotifyInterval, config.EmulatedETCDVersion)
 	b.Register(grpcServer)
 
 	// Create raw listener and wrap in cmux for protocol switching

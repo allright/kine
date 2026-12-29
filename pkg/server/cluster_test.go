@@ -30,7 +30,7 @@ func checkMember(t *testing.T, kv *server.KVServerBridge, clientURL string, peer
 // The peer addresses of the only member are updated: the list of members
 // returns the new addresses, and the client address stays.
 func TestMemberUpdateIsReturnedByMemberList(t *testing.T) {
-	kv := server.New(nil, "http", 0, "")
+	kv := server.New(nil, nil, "http", 0, "")
 	const clientURL = "http://127.0.0.1:2379"
 	checkMember(t, kv, clientURL, []string{clientURL})
 
@@ -52,7 +52,7 @@ func TestMemberUpdateIsReturnedByMemberList(t *testing.T) {
 // The peer addresses of a member that does not exist are updated: the answer
 // is "member not found", and the list of members does not change.
 func TestMemberUpdateUnknownMember(t *testing.T) {
-	kv := server.New(nil, "http", 0, "")
+	kv := server.New(nil, nil, "http", 0, "")
 	const clientURL = "http://127.0.0.1:2379"
 
 	resp, err := kv.MemberUpdate(t.Context(), &etcdserverpb.MemberUpdateRequest{ID: 7, PeerURLs: []string{"https://10.0.0.1:2380"}})
@@ -70,7 +70,7 @@ func TestMemberUpdateBadPeerURLs(t *testing.T) {
 		"not a URL": {"https://10.0.0.1:2380", "10.0.0.2"},
 	} {
 		t.Run(name, func(t *testing.T) {
-			kv := server.New(nil, "http", 0, "")
+			kv := server.New(nil, nil, "http", 0, "")
 			const clientURL = "http://127.0.0.1:2379"
 
 			if _, err := kv.MemberUpdate(t.Context(), &etcdserverpb.MemberUpdateRequest{PeerURLs: peerURLs}); !errors.Is(err, rpctypes.ErrGRPCMemberBadURLs) {
