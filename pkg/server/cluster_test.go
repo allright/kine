@@ -1,11 +1,13 @@
 package server_test
 
 import (
+	"errors"
 	"slices"
 	"testing"
 
 	"github.com/k3s-io/kine/pkg/server"
 	"go.etcd.io/etcd/api/v3/etcdserverpb"
+	"go.etcd.io/etcd/api/v3/v3rpc/rpctypes"
 )
 
 // checkMember checks that the list of members holds one member with the number 0
@@ -50,5 +52,12 @@ func TestMemberUpdateIsReturnedByMemberList(t *testing.T) {
 // The peer addresses of a member that does not exist are updated: the answer
 // is "member not found", and the list of members does not change.
 func TestMemberUpdateUnknownMember(t *testing.T) {
-	t.Skip("TODO: update of an unknown member")
+	kv := server.New(nil, "http", 0, "")
+	const clientURL = "http://127.0.0.1:2379"
+
+	resp, err := kv.MemberUpdate(t.Context(), &etcdserverpb.MemberUpdateRequest{ID: 7, PeerURLs: []string{"https://10.0.0.1:2380"}})
+	if !errors.Is(err, rpctypes.ErrGRPCMemberNotFound) {
+		t.Errorf("update of member 7: response %v, error %v, want %v", resp, err, rpctypes.ErrGRPCMemberNotFound)
+	}
+	checkMember(t, kv, clientURL, []string{clientURL})
 }
