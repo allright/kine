@@ -3,6 +3,7 @@ package lease
 import (
 	"context"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -174,6 +175,49 @@ func TestDeleteIsConditionalOnRevision(t *testing.T) {
 		}
 		if string(kv.Value) != "kept" || kv.Lease != 0 {
 			t.Errorf("key is %q under the lease %d, want %q under no lease", kv.Value, kv.Lease, "kept")
+		}
+	})
+}
+
+// unreadable is a storage that for a while fails to read the records of
+// the leases.
+type unreadable struct {
+	server.Backend
+	failing atomic.Bool
+}
+
+func (s *unreadable) Get(ctx context.Context, key string, revision int64, keysOnly bool) (int64, *server.KeyValue, error) {
+	if s.failing.Load() && strings.HasPrefix(key, recordPrefix) {
+		return 0, nil, errDown
+	}
+	return s.Backend.Get(ctx, key, revision, keysOnly)
+}
+
+// The lessor cannot read the record of the lease of a key it does not know
+// the lease of: it does not delete the key, the lease may be alive. It asks
+// again at the next reconcile, and deletes the key when there is no record.
+func TestOrphanCheckReadFailureKeepsKey(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx := t.Context()
+		inner := newStorage(t)
+		storage := &unreadable{Backend: inner}
+		lessor := New(storage)
+		go lessor.Run(ctx)
+		synctest.Wait()
+		start := time.Now()
+
+		const key = "/locks/unsure"
+		storage.failing.Store(true)
+		written := putUnder(ctx, t, inner, key, server.FirstLeaseID+7)
+		sleepUntil(t, start, 30*time.Second)
+		storage.failing.Store(false)
+		sleepUntil(t, start, reconcileInterval-time.Millisecond)
+		if kv := keyStored(ctx, t, inner, key); kv == nil || kv.ModRevision != written {
+			t.Fatalf("key is %v before the reconcile, want it as written at the revision %d: its lease was not read", kv, written)
+		}
+		sleepUntil(t, start, reconcileInterval+time.Millisecond)
+		if kv := keyStored(ctx, t, inner, key); kv != nil {
+			t.Errorf("key of no lease is still there after the reconcile: %v", kv)
 		}
 	})
 }
