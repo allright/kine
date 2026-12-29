@@ -21,6 +21,8 @@ type endedAfterRead struct {
 	t *testing.T
 	// armed is set for the one read that loses the race.
 	armed atomic.Bool
+	// eventTaken returns when the lessor has taken the event of the delete.
+	eventTaken func()
 }
 
 func (s *endedAfterRead) Watch(ctx context.Context, revision int64) server.WatchResult {
@@ -55,7 +57,7 @@ func (s *endedAfterRead) Get(ctx context.Context, key string, revision int64, ke
 			s.t.Errorf("ending the lease of %s after the read: ended %v, error %v", key, ended, err)
 		}
 		// the lessor takes the event of the delete before the read is answered
-		synctest.Wait()
+		s.eventTaken()
 	}
 	return current, kv, err
 }
@@ -70,7 +72,7 @@ func TestExistsReadRacingWithEndDoesNotBringLeaseBack(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		ctx := t.Context()
 		inner := newStorage(t)
-		storage := &endedAfterRead{Backend: inner, t: t}
+		storage := &endedAfterRead{Backend: inner, t: t, eventTaken: synctest.Wait}
 		lessor := New(storage)
 		go lessor.Run(ctx)
 		synctest.Wait()
@@ -190,6 +192,44 @@ func TestRenewRacingWithEndDoesNotBringLeaseBack(t *testing.T) {
 		}
 		if exists, err := lessor.Exists(ctx, id); err != nil || exists {
 			t.Errorf("Exists after the end of the lease = %v, %v, want false", exists, err)
+		}
+	})
+}
+
+// The event of a key under a lease the lessor does not know comes, the
+// lessor reads the record of the lease, and the lease is ended elsewhere
+// after the read; the event of the delete comes before the answer of the
+// read is looked at. The lease has ended: the key seen before the read is
+// deleted now, not after a wait, and the lease is not in the memory.
+func TestOrphanCheckReadRacingWithEndDeletesKey(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx := t.Context()
+		inner := newStorage(t)
+		storage := &endedAfterRead{Backend: inner, t: t}
+		lessor := New(storage)
+		go lessor.Run(ctx)
+		synctest.Wait()
+
+		id := grant(ctx, t, New(inner), 30)
+		synctest.Wait()
+		// the read is made by the lessor itself, while the test waits for it
+		storage.eventTaken = func() {
+			for !lessor.endedSince(id, 0) {
+				time.Sleep(time.Millisecond)
+			}
+		}
+		storage.armed.Store(true)
+		const key = "/locks/a"
+		putUnder(ctx, t, inner, key, id)
+		synctest.Wait()
+		if storage.armed.Load() {
+			t.Fatal("the lessor has not read the record of the lease of the key")
+		}
+		if kv := keyStored(ctx, t, inner, key); kv != nil {
+			t.Errorf("key of the ended lease is still there: %v", kv)
+		}
+		if lessor.knows(id) {
+			t.Error("the ended lease is in the memory of the lessor")
 		}
 	})
 }
