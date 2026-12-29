@@ -26,6 +26,10 @@ const maxTTL = server.FirstLeaseID - 1
 // other writers get ahead of it.
 const renewAttempts = 5
 
+// revokeAttempts is how many times Revoke tries to delete the record while
+// renewals get ahead of it.
+const revokeAttempts = 5
+
 // errNoFreeID is returned by Grant when every number it tried is taken.
 var errNoFreeID = status.Error(codes.Unavailable, "etcdserver: no free lease ID found")
 
@@ -33,6 +37,10 @@ var errNoFreeID = status.Error(codes.Unavailable, "etcdserver: no free lease ID 
 // got ahead of every try. It is an error and not a time to live of 0: the
 // lease is there.
 var errRenewOvertaken = status.Error(codes.Unavailable, "etcdserver: lease renewal overtaken by other renewals")
+
+// errRevokeOvertaken is returned by Revoke when renewals of the lease got
+// ahead of every try: the lease is still there.
+var errRevokeOvertaken = status.Error(codes.Unavailable, "etcdserver: lease revoke overtaken by renewals")
 
 // Lessor grants, renews and revokes leases.
 type Lessor struct {
@@ -92,12 +100,18 @@ func (l *Lessor) Renew(ctx context.Context, id int64) (int64, error) {
 }
 
 func (l *Lessor) Revoke(ctx context.Context, id int64) error {
-	_, _, revoked, err := l.storage.Delete(ctx, recordKey(id), 0)
-	if err != nil {
-		return err
+	for range revokeAttempts {
+		_, record, revoked, err := l.storage.Delete(ctx, recordKey(id), 0)
+		if err != nil {
+			return err
+		}
+		if revoked {
+			return nil
+		}
+		if record == nil {
+			return server.ErrLeaseNotFound
+		}
+		// the record was written after the storage has read it: it is still there
 	}
-	if !revoked {
-		return server.ErrLeaseNotFound
-	}
-	return nil
+	return errRevokeOvertaken
 }
