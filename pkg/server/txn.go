@@ -182,7 +182,11 @@ func (l *LimitedServer) createTxn(ctx context.Context, t singleKeyTxn) (*etcdser
 		return nil, errKeyChanged
 	}
 	// the client takes the create revision of its key from this answer, as
-	// it would from the answer of the create it has not seen
+	// it would from the answer of the create it has not seen: the wait is
+	// for that revision, its place in the queue. The reads of the branch
+	// are made at rev, the revision the key was read at, which is at or
+	// above it; a rival below the create revision is in them, and what is
+	// above it is not the business of this session.
 	if err := l.waiter.WaitSettled(ctx, kv.CreateRevision); err != nil {
 		return nil, err
 	}
