@@ -23,6 +23,7 @@ type Log interface {
 	DbSize(ctx context.Context) (int64, error)
 	Compact(ctx context.Context, revision int64) (int64, error)
 	HealthKey() bool
+	server.RevisionWaiter
 }
 
 type LogStructured struct {
@@ -303,18 +304,13 @@ func (l *LogStructured) catchUp(ctx context.Context, revision int64) (server.Eve
 		rev, err := l.log.CurrentRevision(ctx, false)
 		return server.EventBatch{CurrentRev: rev}, err
 	}
-	waiter, ordered := l.log.(server.RevisionWaiter)
-	if !ordered {
-		return l.log.After(ctx, "", "", revision, 0)
-	}
-
 	// The settled revision is the border between the two sources. Up to it the
 	// database has every row, so the catch-up is complete; everything above it
 	// has not been sent yet and comes by the stream, since the subscription was
 	// made before the border was read. Rows above it that the database shows
 	// already are left to the stream: read here as well they would arrive
 	// twice, and ahead of a lower revision that commits late.
-	settled, err := waiter.SettledRevision(ctx)
+	settled, err := l.log.SettledRevision(ctx)
 	if err != nil {
 		return server.EventBatch{CurrentRev: settled}, err
 	}
@@ -326,22 +322,14 @@ func (l *LogStructured) catchUp(ctx context.Context, revision int64) (server.Eve
 	return batch, err
 }
 
-// WaitSettled returns when the log has sent the events of every revision up to
-// rev. A log that does not keep a settled revision is not waited for.
+// WaitSettled returns when the log has sent the events of every revision up to rev.
 func (l *LogStructured) WaitSettled(ctx context.Context, rev int64) error {
-	if waiter, ok := l.log.(server.RevisionWaiter); ok {
-		return waiter.WaitSettled(ctx, rev)
-	}
-	return nil
+	return l.log.WaitSettled(ctx, rev)
 }
 
-// SettledRevision returns the settled revision of the log, or the current
-// revision of a log that does not keep one.
+// SettledRevision returns the settled revision of the log.
 func (l *LogStructured) SettledRevision(ctx context.Context) (int64, error) {
-	if waiter, ok := l.log.(server.RevisionWaiter); ok {
-		return waiter.SettledRevision(ctx)
-	}
-	return l.CurrentRevision(ctx)
+	return l.log.SettledRevision(ctx)
 }
 
 func (l *LogStructured) DbSize(ctx context.Context) (int64, error) {
