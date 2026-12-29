@@ -5,6 +5,7 @@ import (
 	"errors"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -106,18 +107,82 @@ func TestWatchStartSeesLateCommit(t *testing.T) {
 // 11-60 are visible, a watch is opened from revision 30. After row 10 appears the
 // events 30-60 arrive, each once.
 func TestWatchOpenedWhilePollStandsOnGap(t *testing.T) {
-	t.Skip("TODO: not written yet")
+	synctest.Test(t, func(t *testing.T) {
+		db := fakedb.New(t)
+		l := standOnGap(t, db, 60)
+
+		wr := <-openWatch(t, l, 30)
+		wantReceived(t, receivedWithin(t, wr, 5*time.Second), 1, 0)
+
+		db.Put(10)
+		wantReceived(t, receivedWithin(t, wr, 5*time.Second), 30, 60)
+	})
 }
 
 // TestWatchOpenedDuringInitialPass: a watch is opened during the initial pass
 // from a revision inside the tail. It opens only when the pass has ended.
 // Every event from the start revision arrives exactly once, in order.
 func TestWatchOpenedDuringInitialPass(t *testing.T) {
-	t.Skip("TODO: not written yet")
+	synctest.Test(t, func(t *testing.T) {
+		db := fakedb.New(t)
+		db.PutRange(6, 19)
+		db.PutRange(21, 40)
+		db.CompactTo(5)
+		var fillable atomic.Bool
+		db.FillFunc = func(_ context.Context, revision int64) error {
+			if !fillable.Load() {
+				return errFill
+			}
+			return db.InsertFill(revision)
+		}
+		l, _ := startLog(t, db)
+
+		opened := openWatch(t, l, 30)
+		time.Sleep(10 * time.Second)
+		synctest.Wait()
+		select {
+		case <-opened:
+			t.Fatal("the watch opened while the initial pass stood on revision 20")
+		default:
+		}
+
+		fillable.Store(true)
+		time.Sleep(5 * time.Second)
+		synctest.Wait()
+		var wr server.WatchResult
+		select {
+		case wr = <-opened:
+		default:
+			t.Fatal("the watch did not open after the initial pass ended")
+		}
+		if wr.CurrentRevision != 40 {
+			t.Errorf("the watch opened at revision %d, want 40", wr.CurrentRevision)
+		}
+		wantReceived(t, receivedWithin(t, wr, time.Second), 30, 40)
+
+		db.Put(41)
+		wantReceived(t, receivedWithin(t, wr, 5*time.Second), 41, 41)
+	})
 }
 
 // TestWatchFromZeroStartsAtSettledRevision: a watch without a start revision.
 // Its first event is the one after the settled revision.
 func TestWatchFromZeroStartsAtSettledRevision(t *testing.T) {
-	t.Skip("TODO: not written yet")
+	synctest.Test(t, func(t *testing.T) {
+		db := fakedb.New(t)
+		l := standOnGap(t, db, 11)
+		// A write through this server makes revision 12 its current one.
+		if rev, err := l.log.Append(t.Context(), &server.Event{KV: &server.KeyValue{Key: fakedb.Key(12)}}); err != nil || rev != 12 {
+			t.Fatalf("append returned revision %d, %v; want 12", rev, err)
+		}
+
+		wr := <-openWatch(t, l, 0)
+		if wr.CurrentRevision != 9 {
+			t.Errorf("the watch opened at revision %d, want 9, the settled revision", wr.CurrentRevision)
+		}
+		wantReceived(t, receivedWithin(t, wr, 5*time.Second), 1, 0)
+
+		db.Put(10)
+		wantReceived(t, receivedWithin(t, wr, 5*time.Second), 10, 12)
+	})
 }
