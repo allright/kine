@@ -7,10 +7,18 @@ import (
 	"errors"
 
 	"github.com/k3s-io/kine/pkg/server"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 )
 
 // explicit interface check
 var _ server.Lessor = (*Lessor)(nil)
+
+// grantAttempts is how many lease numbers Grant tries before it gives up.
+const grantAttempts = 10
+
+// errNoFreeID is returned by Grant when every number it tried is taken.
+var errNoFreeID = status.Error(codes.Unavailable, "etcdserver: no free lease ID found")
 
 // Lessor grants, renews and revokes leases.
 type Lessor struct {
@@ -24,12 +32,19 @@ func New(storage server.Backend) *Lessor {
 }
 
 func (l *Lessor) Grant(ctx context.Context, ttl int64) (int64, error) {
-	id := l.newID()
-	// the record is under no lease: the key expiry would delete it otherwise
-	if _, err := l.storage.Create(ctx, recordKey(id), recordValue(ttl), 0); err != nil {
-		return 0, err
+	for range grantAttempts {
+		id := l.newID()
+		// the record is under no lease: the key expiry would delete it otherwise
+		_, err := l.storage.Create(ctx, recordKey(id), recordValue(ttl), 0)
+		if errors.Is(err, server.ErrKeyExists) {
+			continue
+		}
+		if err != nil {
+			return 0, err
+		}
+		return id, nil
 	}
-	return id, nil
+	return 0, errNoFreeID
 }
 
 func (l *Lessor) Renew(ctx context.Context, id int64) (int64, error) {
