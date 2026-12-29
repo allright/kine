@@ -1,0 +1,29 @@
+# Conformance tests
+
+One set of tests, run against a real etcd and against kine.
+A test that is green on etcd and red on kine shows a difference of kine; a test that is red on etcd is a wrong test.
+
+## Running
+
+```bash
+KINE_CONFORMANCE_TARGET=etcd        go test -race ./tests/conformance/...
+KINE_CONFORMANCE_TARGET=kine-sqlite go test -race ./tests/conformance/...
+
+docker run -d --name kine-conformance-pg -e POSTGRES_PASSWORD=pw -p 127.0.0.1::5432 postgres:17-alpine
+docker port kine-conformance-pg 5432
+KINE_CONFORMANCE_TARGET=kine-postgres \
+KINE_CONFORMANCE_DSN='postgres://postgres:pw@127.0.0.1:<port>/postgres?sslmode=disable' \
+    go test -race ./tests/conformance/...
+```
+
+- Without `KINE_CONFORMANCE_TARGET` the tests run against kine on sqlite.
+- etcd is the embedded server of the version in `go.mod`; kine is started in the test process.
+- Every test gets its own server; on PostgreSQL every test gets its own database, so point `KINE_CONFORMANCE_DSN` at a throw-away server.
+- Add `-v` to see the known differences: they are reported as skipped tests with the reason.
+
+## Known differences from etcd
+
+A test in this table is still run on kine. It has to fail there with the listed failure: when it passes, or fails another way, the run is red until the row and its entry in `knownDifferences` (`target_test.go`) are updated.
+
+| Test | etcd | kine |
+|------|------|------|
