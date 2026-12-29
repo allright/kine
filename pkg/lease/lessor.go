@@ -97,6 +97,11 @@ type Lessor struct {
 	applied int64
 	// waits are the callers that wait for applied to get to a revision.
 	waits []revisionWait
+	// doomed are the keys of the leases this lessor has ended, with the
+	// revision each was under its lease at: the sweep deletes them.
+	doomed map[string]int64
+	// sweep tells the sweep that it has work.
+	sweep chan struct{}
 	// orphaned are the leases ended by another kine that had keys then,
 	// with the time at which the lessor looks at what is left of them.
 	orphaned map[int64]time.Time
@@ -122,6 +127,8 @@ func New(storage server.Backend) *Lessor {
 		broken:   map[int64]int64{},
 		keys:     newKeyIndex(),
 		ended:    map[int64]int64{},
+		doomed:   map[string]int64{},
+		sweep:    make(chan struct{}, 1),
 		orphaned: map[int64]time.Time{},
 		jitter:   rand.N(maxJitter),
 		limit:    maxLeases,
@@ -129,16 +136,19 @@ func New(storage server.Backend) *Lessor {
 	}
 }
 
-// Run follows the leases of the storage and ends the ones that are not
-// renewed, until the context is done.
+// Run follows the leases of the storage, ends the ones that are not renewed
+// and deletes the keys of the ended ones, until the context is done. Each
+// of the three has a loop of its own: a slow delete of keys holds up
+// neither the events nor the end of another lease.
 func (l *Lessor) Run(ctx context.Context) {
 	l.mu.Lock()
 	l.following = true
 	l.mu.Unlock()
-	var expiry sync.WaitGroup
-	expiry.Go(func() { l.runExpiry(ctx) })
+	var loops sync.WaitGroup
+	loops.Go(func() { l.runExpiry(ctx) })
+	loops.Go(func() { l.runSweep(ctx) })
 	l.runFeed(ctx)
-	expiry.Wait()
+	loops.Wait()
 }
 
 func (l *Lessor) Grant(ctx context.Context, ttl int64) (int64, error) {
