@@ -40,13 +40,23 @@ func (l *Lessor) runFeed(ctx context.Context) {
 	}
 }
 
-// follow reads the leases of the storage and then the events of it, and
-// the leases again every reconcile interval, until one of them fails.
+// follow reads the keys under leases and the leases of the storage and then
+// the events of it, and the leases again every reconcile interval, until
+// one of them fails.
 func (l *Lessor) follow(ctx context.Context) error {
+	// the keys first: a lease granted, and a key written under it, between
+	// the two reads is then a lease the lessor knows with a key the watch
+	// brings, and not a key of a lease the lessor does not know
+	keysRevision, err := l.readKeys(ctx)
+	if err != nil {
+		return err
+	}
 	revision, err := l.readAll(ctx)
 	if err != nil {
 		return err
 	}
+	revision = min(revision, keysRevision)
+	l.confirmAllOrphans(ctx)
 
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()

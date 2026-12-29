@@ -4,6 +4,7 @@ import (
 	"context"
 	"maps"
 	"slices"
+	"time"
 
 	"github.com/k3s-io/kine/pkg/server"
 	"github.com/sirupsen/logrus"
@@ -59,6 +60,77 @@ func (k keyIndex) remove(key string) {
 	if len(k.byLease[known.lease]) == 0 {
 		delete(k.byLease, known.lease)
 	}
+}
+
+// reset makes the index the same as the keys listed from the storage. A key
+// the index has seen written after the revision, up to which the list is
+// sure to have everything, stays.
+func (k keyIndex) reset(listed []*server.KeyValue, revision int64) {
+	for key, known := range k.holders {
+		if known.revision <= revision {
+			k.remove(key)
+		}
+	}
+	for _, kv := range listed {
+		k.put(kv.Key, kv.Lease, kv.ModRevision)
+	}
+}
+
+// scanTimeout is how long the lessor waits for one page of the list of all
+// keys: a storage may answer it with all its keys at once.
+const scanTimeout = time.Minute
+
+// readKeys makes the keys the lessor knows under leases the same as in the
+// storage, and returns the revision up to which it has them all; see
+// readAll for why that is not the revision of the list.
+func (l *Lessor) readKeys(ctx context.Context) (int64, error) {
+	settled, isSettled, err := l.settledRevision(ctx)
+	if err != nil {
+		return 0, err
+	}
+	revision, keys, err := l.listKeys(ctx)
+	if err != nil {
+		return 0, err
+	}
+	if isSettled {
+		revision = min(revision, settled)
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.keys.reset(keys, revision)
+	return revision, nil
+}
+
+// listKeys returns the keys that are under a lease at one revision, and the
+// revision. It asks for all keys the way the key expiry of kine does, and
+// keeps the ones under a lease: the storage has no list by lease.
+func (l *Lessor) listKeys(ctx context.Context) (int64, []*server.KeyValue, error) {
+	revision, page, err := l.listKeysPage(ctx, "", "", 0)
+	keys := underLease(page)
+	for err == nil && len(page) >= listPageSize {
+		// from the last key on: it comes once more and changes nothing
+		_, page, err = l.listKeysPage(ctx, page[len(page)-1].Key, "0", revision)
+		keys = append(keys, underLease(page)...)
+	}
+	return revision, keys, err
+}
+
+func (l *Lessor) listKeysPage(ctx context.Context, from, end string, revision int64) (int64, []*server.KeyValue, error) {
+	request, cancel := context.WithTimeout(ctx, scanTimeout)
+	defer cancel()
+	return l.storage.List(request, from, end, listPageSize, revision, true)
+}
+
+// underLease returns the keys of the page that are under a lease kept by a
+// lessor.
+func underLease(page []*server.KeyValue) []*server.KeyValue {
+	var keys []*server.KeyValue
+	for _, kv := range page {
+		if !server.IsLegacyLease(kv.Lease) {
+			keys = append(keys, kv)
+		}
+	}
+	return keys
 }
 
 // track takes note of an event of a key that is not the record of a lease.
