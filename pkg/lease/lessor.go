@@ -151,11 +151,14 @@ func (l *Lessor) Renew(ctx context.Context, id int64) (int64, error) {
 			return 0, err
 		}
 		// the condition keeps a lease that was revoked meanwhile from coming back
-		_, _, renewed, err := l.storage.Update(ctx, key, record.Value, record.ModRevision, 0)
+		revision, _, renewed, err := l.storage.Update(ctx, key, record.Value, record.ModRevision, 0)
 		if err != nil {
 			return 0, err
 		}
 		if renewed {
+			// not left to the watch: its event may be late, and the lessor
+			// would try to end the lease at the revision before the renewal
+			l.observe(id, ttl, revision)
 			return ttl, nil
 		}
 		// another writer got to the record first: see what it is now
