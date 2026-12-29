@@ -3,6 +3,7 @@ package server_test
 import (
 	"context"
 	"errors"
+	"slices"
 	"sync"
 	"testing"
 
@@ -401,4 +402,48 @@ func TestCreateOnBackendWithoutWaiter(t *testing.T) {
 	if kv := stored(t, backend, lockKey); kv != nil {
 		t.Errorf("the key is left as %+v after the resign", kv)
 	}
+}
+
+// The answer of an acquire waits for the settled revision: the one of its
+// write when it has created the key, and the create revision of the key
+// when the key is there already, whatever was written since. A proclaim
+// and a resign wait for nothing.
+func TestCreateWaitsForSettledRevision(t *testing.T) {
+	backend := memoryBackend(t)
+	settled := &settledStub{}
+	kv := server.New(ordered(backend, settled), &askedLessor{exists: true}, "", 0, "")
+	wantWaited := func(what string, want ...int64) {
+		t.Helper()
+		if !slices.Equal(settled.waited, want) {
+			t.Errorf("%s has waited for the revisions %v, want %v", what, settled.waited, want)
+		}
+		settled.waited = nil
+	}
+
+	resp, err := kv.Txn(t.Context(), acquireTxn(lockKey, sessionLease))
+	if err != nil || !resp.Succeeded {
+		t.Fatalf("acquire: answer %v, error %v; want a success", resp, err)
+	}
+	created := resp.Header.Revision
+	wantWaited("the acquire", created)
+
+	if _, err := backend.Create(t.Context(), "/other", nil, 0); err != nil {
+		t.Fatal(err)
+	}
+	resp, err = kv.Txn(t.Context(), acquireTxn(lockKey, sessionLease))
+	if err != nil || resp.Succeeded {
+		t.Fatalf("acquire sent again: answer %v, error %v; want a failed comparison", resp, err)
+	}
+	if own := resp.Responses[0].GetResponseRange().Kvs; len(own) != 1 || own[0].CreateRevision != created {
+		t.Errorf("acquire sent again has read the own key as %v, want it with the create revision %d", own, created)
+	}
+	wantWaited("the acquire sent again", created)
+
+	if resp, err := kv.Txn(t.Context(), proclaimTxn(lockKey, created, sessionLease)); err != nil || !resp.Succeeded {
+		t.Errorf("proclaim: answer %v, error %v; want a success", resp, err)
+	}
+	if resp, err := kv.Txn(t.Context(), resignTxn(lockKey, created)); err != nil || !resp.Succeeded {
+		t.Errorf("resign: answer %v, error %v; want a success", resp, err)
+	}
+	wantWaited("the proclaim and the resign")
 }
