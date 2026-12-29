@@ -102,3 +102,45 @@ func TestRetriedAcquireKeepsItsKey(t *testing.T) {
 		}
 	})
 }
+
+// The lease of a session is ended by another kine while the acquire of the
+// session waits, so the acquire is refused and deletes its key again. The
+// session asks once more while that delete is under way, through a kine
+// whose lessor still remembers the lease. The second acquire is refused
+// with ErrLeaseNotFound as well: told that its key stands, the session
+// would take a lock whose key is gone a moment later.
+func TestRetriedAcquireOfEndedLeaseIsRefused(t *testing.T) {
+	storage := memoryBackend(t)
+	held := holdDelete(storage, lockKey)
+	ending := &settledStub{}
+	ending.onWait = func() {
+		if _, _, deleted, err := storage.Delete(context.Background(), server.LeaseRecordKey(sessionLease), 0); err != nil || !deleted {
+			t.Errorf("the end of the lease: deleted %v, error %v", deleted, err)
+		}
+	}
+	firstKine := server.New(ordered(held, ending), &askedLessor{exists: true}, "", 0, "")
+	secondKine := server.New(ordered(held, &settledStub{}), &askedLessor{exists: true}, "", 0, "")
+
+	first := make(chan error, 1)
+	go func() {
+		_, err := firstKine.Txn(context.Background(), acquireTxn(lockKey, sessionLease))
+		first <- err
+	}()
+	select {
+	case <-held.reached:
+	case err := <-first:
+		t.Fatalf("the first acquire ended with %v before the delete of its key", err)
+	}
+
+	resp, err := secondKine.Txn(t.Context(), acquireTxn(lockKey, sessionLease))
+	if !errors.Is(err, server.ErrLeaseNotFound) {
+		t.Errorf("the second acquire: answer %v, error %v; want %v", resp, err, server.ErrLeaseNotFound)
+	}
+	close(held.release)
+	if err := <-first; !errors.Is(err, server.ErrLeaseNotFound) {
+		t.Errorf("the first acquire: error %v, want %v", err, server.ErrLeaseNotFound)
+	}
+	if left := stored(t, storage, lockKey); left != nil {
+		t.Errorf("the key of the ended lease is left as %+v", left)
+	}
+}
