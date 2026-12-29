@@ -3,8 +3,10 @@ package server_test
 import (
 	"context"
 	"errors"
+	"math"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/k3s-io/kine/pkg/drivers"
 	"github.com/k3s-io/kine/pkg/drivers/memory"
@@ -81,6 +83,29 @@ func TestDeleteRangeCancelled(t *testing.T) {
 	}
 	if backend.calls != 0 {
 		t.Errorf("%d deletes sent to the backend, want none", backend.calls)
+	}
+}
+
+// A key that is overtaken by an update every time is given up after ten
+// attempts with an error the client may retry on.
+func TestDeleteRangeEndlessContention(t *testing.T) {
+	_, mem, err := memory.New(t.Context(), &sync.WaitGroup{}, &drivers.Config{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := mem.Create(t.Context(), "/a", []byte("old"), 0); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+	backend := &overtakenBackend{Backend: mem, races: math.MaxInt}
+
+	resp, err := server.New(backend, "memory", 0, "").DeleteRange(ctx, &etcdserverpb.DeleteRangeRequest{Key: []byte("/a")})
+	if status.Code(err) != codes.Unavailable {
+		t.Errorf("response %v, error %v, want code %s", resp, err, codes.Unavailable)
+	}
+	if backend.calls != 10 {
+		t.Errorf("%d attempts, want 10", backend.calls)
 	}
 }
 
