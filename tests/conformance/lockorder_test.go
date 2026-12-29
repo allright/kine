@@ -314,10 +314,12 @@ func TestLateCommitDoesNotGrantTwice(t *testing.T) {
 // TestLateCommitWithSlowPoll: the same, and every answer of the database to
 // the second kine takes 1.5 seconds: two looks of its poll at the missing
 // revision are more than a second apart, which made kine 0.18.0 send the
-// event behind it.
+// event behind it. The insert is held for 12 seconds: the transaction of
+// the second session, of several slow answers, has the time to be answered
+// if nothing makes it wait.
 func TestLateCommitWithSlowPoll(t *testing.T) {
 	for name, when := range map[string]string{"before the commit": "AFTER", "before the insert": "BEFORE"} {
-		t.Run(name, func(t *testing.T) { lateCommit(t, when, 6*time.Second, 1500*time.Millisecond) })
+		t.Run(name, func(t *testing.T) { lateCommit(t, when, 12*time.Second, 1500*time.Millisecond) })
 	}
 }
 
