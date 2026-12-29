@@ -618,16 +618,18 @@ func TestFailedStartLeavesNoCompactor(t *testing.T) {
 	})
 }
 
-// TestCompactionStaysBelowGap: the poll stands on the missing revision 10,
-// the rows 11-31 are visible and a compaction up to revision 20 is asked for.
-// It goes no further than revision 9, which the poll has reached: revision 10
-// stays a gap and nothing is sent until its row is visible.
+// TestCompactionStaysBelowGap: the poll stands on the missing revision 10 and
+// the rows 11-31 are visible. A client that asks for a compaction up to
+// revision 20 gets an error once the time for it has run out, and nothing is
+// compacted. The compaction on an interval goes as far as revision 9, which the
+// poll has reached: revision 10 stays a gap and nothing is sent until its row
+// is visible.
 func TestCompactionStaysBelowGap(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		db := fakedb.New(t)
 		db.PutRange(1, 9)
 		db.FillFunc = func(context.Context, int64) error { return errFill }
-		s, events := startPoll(t, db)
+		s, events := startPollWith(t, db, drivers.Config{CompactTimeout: 5 * time.Second})
 		db.PutRange(11, 30)
 		// A write through this server makes revision 31 its current one.
 		if rev, err := s.Append(t.Context(), &server.Event{KV: &server.KeyValue{Key: fakedb.Key(31)}}); err != nil || rev != 31 {
@@ -635,9 +637,14 @@ func TestCompactionStaysBelowGap(t *testing.T) {
 		}
 		wantSent(t, sentWithin(t, events, 5*time.Second))
 
-		if _, err := s.Compact(t.Context(), 20); err != nil {
-			t.Fatal(err)
+		if _, err := s.Compact(t.Context(), 20); !errors.Is(err, context.DeadlineExceeded) {
+			t.Errorf("compaction above the gap returned %v, want %v", err, context.DeadlineExceeded)
 		}
+		if compact, _ := db.GetCompactRevision(t.Context()); compact != 0 {
+			t.Errorf("the log was compacted to revision %d by a request that failed, want 0", compact)
+		}
+
+		s.compactIter(0, 20)
 		if compact, _ := db.GetCompactRevision(t.Context()); compact != 9 {
 			t.Errorf("the log was compacted to revision %d, want 9, where the poll stands", compact)
 		}
@@ -645,6 +652,56 @@ func TestCompactionStaysBelowGap(t *testing.T) {
 
 		db.Put(10)
 		wantSent(t, sentWithin(t, events, 5*time.Second), revisions(10, 31)...)
+	})
+}
+
+// TestCompactionWaitsForPoll: a client compacts to the revision it has just
+// written, which the poll has not read yet. The log is compacted to that very
+// revision and not to the one the poll was at.
+func TestCompactionWaitsForPoll(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		db := fakedb.New(t)
+		db.PutRange(1, 9)
+		db.QueryDelay = 500 * time.Millisecond
+		s, events := startPollWith(t, db, drivers.Config{CompactTimeout: 5 * time.Second})
+		wantSent(t, sentWithin(t, events, 5*time.Second))
+
+		rev, err := s.Append(t.Context(), &server.Event{KV: &server.KeyValue{Key: fakedb.Key(10)}})
+		if err != nil || rev != 10 {
+			t.Fatalf("append returned revision %d, %v; want 10", rev, err)
+		}
+		if _, err := s.Compact(t.Context(), rev); err != nil {
+			t.Fatal(err)
+		}
+		if compact, _ := db.GetCompactRevision(t.Context()); compact != rev {
+			t.Errorf("the log was compacted to revision %d, want %d", compact, rev)
+		}
+		wantSent(t, sentWithin(t, events, 5*time.Second), 10)
+	})
+}
+
+// TestCompactionByAnotherServerDuringWait: while a compaction to revision 10
+// waits for the poll, another server compacts to revision 5. The log is still
+// compacted to revision 10.
+func TestCompactionByAnotherServerDuringWait(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		db := fakedb.New(t)
+		db.PutRange(1, 9)
+		db.QueryDelay = 500 * time.Millisecond
+		s, events := startPollWith(t, db, drivers.Config{CompactTimeout: 5 * time.Second})
+		wantSent(t, sentWithin(t, events, 5*time.Second))
+
+		if _, err := s.Append(t.Context(), &server.Event{KV: &server.KeyValue{Key: fakedb.Key(10)}}); err != nil {
+			t.Fatal(err)
+		}
+		time.AfterFunc(100*time.Millisecond, func() { db.CompactTo(5) })
+		if _, err := s.Compact(t.Context(), 10); err != nil {
+			t.Fatal(err)
+		}
+		if compact, _ := db.GetCompactRevision(t.Context()); compact != 10 {
+			t.Errorf("the log was compacted to revision %d, want 10", compact)
+		}
+		wantSent(t, sentWithin(t, events, 5*time.Second), 10)
 	})
 }
 
