@@ -86,6 +86,17 @@ func conform(t *testing.T, body func(t testing.TB, c *clientv3.Client)) {
 	t.Skipf("KNOWN DIFFERENCE from etcd on %s: %s (%s)", target, diff.reason, failures[0])
 }
 
+// skipKineDataRace keeps a test that trips over a data race inside kine out
+// of the runs with the race detector, where it fails whatever it checks. The
+// test still runs on etcd, and on kine without the detector. Keep README.md
+// in step.
+func skipKineDataRace(t *testing.T, race string) {
+	t.Helper()
+	if raceDetector && currentTarget(t) != targetEtcd {
+		t.Skipf("KNOWN DATA RACE in kine, run this test without -race: %s", race)
+	}
+}
+
 // newClient starts a server of the given target, stopped with the test, and
 // returns a client connected to it.
 func newClient(t testing.TB, target string) *clientv3.Client {

@@ -28,3 +28,15 @@ A test in this table is still run on kine. It has to fail there with the listed 
 | Test | etcd | kine |
 |------|------|------|
 | `TestKeyVersionCountsWrites` | the version of a key counts its writes since creation: 1, 2, 3 | kine does not keep the version, it is always 0 |
+
+## Known data races in kine
+
+A test in this table is skipped on kine under the race detector, where the race fails it whatever it checks. It runs on etcd, and on kine without the detector:
+
+```bash
+KINE_CONFORMANCE_TARGET=kine-sqlite go test -run TestK8sMasterLeaseRewrite ./tests/conformance/...
+```
+
+| Test | Race |
+|------|------|
+| `TestK8sMasterLeaseRewrite` | `pkg/ttl`: `save` moves the deadline of a key rewritten under a lease while `handle`, the expiry worker, reads it without the lock |

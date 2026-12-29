@@ -1,6 +1,7 @@
 package conformance
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"slices"
@@ -23,6 +24,27 @@ func create(t testing.TB, c *clientv3.Client, key, value string) int64 {
 	}
 	if !resp.Succeeded {
 		t.Fatalf("create %s did not succeed", key)
+	}
+	return resp.Revision
+}
+
+// leaseTTL is the time to live of the leases here, in seconds.
+const leaseTTL = 5
+
+// putUnderNewLease grants a lease and writes the key under it the way
+// kube-apiserver writes a key with a time to live; it returns the revision.
+func putUnderNewLease(ctx context.Context, t testing.TB, c *clientv3.Client, key string, expectedRevision int64) int64 {
+	t.Helper()
+	lease, err := c.Grant(ctx, leaseTTL)
+	if err != nil {
+		t.Fatalf("lease grant: %v", err)
+	}
+	resp, err := apiserver(c).OptimisticPut(ctx, key, []byte("value"), expectedRevision, kubernetes.PutOptions{LeaseID: lease.ID})
+	if err != nil {
+		t.Fatalf("put %s under lease %x: %v", key, lease.ID, err)
+	}
+	if !resp.Succeeded {
+		t.Fatalf("put %s under lease %x at revision %d did not succeed", key, lease.ID, expectedRevision)
 	}
 	return resp.Revision
 }
@@ -308,11 +330,72 @@ func TestK8sCompact(t *testing.T) {
 // A key under a 5 second lease that nobody renews disappears, not earlier
 // than the lease allows, and its watcher sees the delete.
 func TestK8sEventExpires(t *testing.T) {
-	t.Skip("TODO")
+	conform(t, func(t testing.TB, c *clientv3.Client) {
+		const key = "/registry/events/default/web.1"
+		// etcd expires a lease some time after its time to live
+		const expiryTimeout = 30 * time.Second
+		ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+		defer cancel()
+
+		beforeGrant := time.Now()
+		written := putUnderNewLease(ctx, t, c, key, 0)
+
+		events := watchEvents{watch: c.Watch(ctx, key, clientv3.WithRev(written+1))}
+		event := events.next(t, expiryTimeout)
+		lived := time.Since(beforeGrant)
+		if event.Type != clientv3.EventTypeDelete || string(event.Kv.Key) != key {
+			t.Fatalf("event = %s of %s, want DELETE of %s", event.Type, event.Kv.Key, key)
+		}
+		if lived < leaseTTL*time.Second {
+			t.Errorf("key lived %s, want at least the %d seconds of its lease", lived, leaseTTL)
+		}
+		after, err := apiserver(c).Get(ctx, key, kubernetes.GetOptions{})
+		if err != nil {
+			t.Fatalf("get after the expiry: %v", err)
+		}
+		if after.KV != nil {
+			t.Errorf("key is still stored after its delete event")
+		}
+	})
 }
 
 // A key is rewritten under a new 5 second lease every 2 seconds: in 15
 // seconds it never disappears.
 func TestK8sMasterLeaseRewrite(t *testing.T) {
-	t.Skip("TODO")
+	skipKineDataRace(t, "pkg/ttl moves the deadline of a rewritten key while its expiry worker reads it")
+	conform(t, func(t testing.TB, c *clientv3.Client) {
+		const key = "/registry/masterleases/10.0.0.1"
+		const rewriteEvery = 2 * time.Second
+		const observeFor = 15 * time.Second
+		ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+		defer cancel()
+
+		start := time.Now()
+		revision := putUnderNewLease(ctx, t, c, key, 0)
+		watch := c.Watch(ctx, key, clientv3.WithRev(revision+1))
+		rewrite := time.NewTicker(rewriteEvery)
+		defer rewrite.Stop()
+		done := time.After(observeFor)
+
+		for observing := true; observing; {
+			select {
+			case resp := <-watch:
+				if err := resp.Err(); err != nil {
+					t.Fatalf("watch: %v", err)
+				}
+				for _, event := range resp.Events {
+					if event.Type == clientv3.EventTypeDelete {
+						t.Fatalf("key disappeared %s after its creation, at revision %d", time.Since(start).Round(100*time.Millisecond), event.Kv.ModRevision)
+					}
+				}
+			case <-rewrite.C:
+				revision = putUnderNewLease(ctx, t, c, key, revision)
+			case <-done:
+				observing = false
+			}
+		}
+		if kv := get(t, c, key); kv.ModRevision != revision {
+			t.Errorf("key is at revision %d after %s, want %d, the last rewrite", kv.ModRevision, observeFor, revision)
+		}
+	})
 }
