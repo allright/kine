@@ -29,4 +29,4 @@ A test in this table is still run on kine. It has to fail there with the listed 
 | Test | etcd | kine |
 |------|------|------|
 | `TestKeyVersionCountsWrites` | the version of a key counts its writes since creation: 1, 2, 3 | kine does not keep the version, it is always 0 |
-| `TestK8sLeaseSharedByKeys` | two keys written 3 seconds apart under one lease are deleted together, in one revision, when the lease ends | kine does not keep leases: each key is deleted its time to live after its own write, in a revision of its own |
+| `TestK8sLeaseSharedByKeys` | two keys written a second apart under one lease are deleted together, in one revision, when the lease ends | kine does not keep leases: each key is deleted its time to live after its own write, in a revision of its own |

@@ -215,7 +215,8 @@ func (h traceHook) Fire(e *logrus.Entry) error {
 
 // TestHandleKeepsKeyRenewedBeforeDelete verifies that a key renewed right
 // after handle found its old deadline passed is not deleted at its new
-// revision.
+// revision. It hooks the global logger: tests of this package must not run in
+// parallel.
 func TestHandleKeepsKeyRenewedBeforeDelete(t *testing.T) {
 	var mu sync.RWMutex
 	store := map[string]*entry{}
