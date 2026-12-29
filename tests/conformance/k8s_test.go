@@ -39,16 +39,28 @@ const leaseExpiryTimeout = 30 * time.Second
 // kube-apiserver writes a key with a time to live; it returns the revision.
 func putUnderNewLease(ctx context.Context, t testing.TB, c *clientv3.Client, key string, expectedRevision int64) int64 {
 	t.Helper()
+	return putUnderLease(ctx, t, c, key, expectedRevision, grant(ctx, t, c))
+}
+
+// grant returns a new lease of leaseTTL seconds.
+func grant(ctx context.Context, t testing.TB, c *clientv3.Client) clientv3.LeaseID {
+	t.Helper()
 	lease, err := c.Grant(ctx, leaseTTL)
 	if err != nil {
 		t.Fatalf("lease grant: %v", err)
 	}
-	resp, err := apiserver(c).OptimisticPut(ctx, key, []byte("value"), expectedRevision, kubernetes.PutOptions{LeaseID: lease.ID})
+	return lease.ID
+}
+
+// putUnderLease writes the key under the lease and returns the revision.
+func putUnderLease(ctx context.Context, t testing.TB, c *clientv3.Client, key string, expectedRevision int64, lease clientv3.LeaseID) int64 {
+	t.Helper()
+	resp, err := apiserver(c).OptimisticPut(ctx, key, []byte("value"), expectedRevision, kubernetes.PutOptions{LeaseID: lease})
 	if err != nil {
-		t.Fatalf("put %s under lease %x: %v", key, lease.ID, err)
+		t.Fatalf("put %s under lease %x: %v", key, lease, err)
 	}
 	if !resp.Succeeded {
-		t.Fatalf("put %s under lease %x at revision %d did not succeed", key, lease.ID, expectedRevision)
+		t.Fatalf("put %s under lease %x at revision %d did not succeed", key, lease, expectedRevision)
 	}
 	return resp.Revision
 }
@@ -372,6 +384,50 @@ func TestK8sEventExpires(t *testing.T) {
 		}
 		if after.KV != nil {
 			t.Error("key is still stored after its delete event")
+		}
+	})
+}
+
+// Two keys are written 3 seconds apart under one 5 second lease, the way
+// kube-apiserver shares a lease between keys of about the same time to live:
+// both disappear together when the lease ends, not earlier than it allows.
+func TestK8sLeaseSharedByKeys(t *testing.T) {
+	conform(t, func(t testing.TB, c *clientv3.Client) {
+		const prefix = "/registry/events/default/"
+		const first, second = prefix + "web.1", prefix + "web.2"
+		const writeGap = 3 * time.Second
+		ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+		defer cancel()
+
+		beforeGrant := time.Now()
+		lease := grant(ctx, t, c)
+		putUnderLease(ctx, t, c, first, 0, lease)
+		select {
+		case <-time.After(writeGap):
+		case <-ctx.Done():
+			t.Fatalf("waiting to write the second key: %v", ctx.Err())
+		}
+		written := putUnderLease(ctx, t, c, second, 0, lease)
+
+		events := watchEvents{watch: c.Watch(ctx, prefix, clientv3.WithPrefix(), clientv3.WithRev(written+1))}
+		deleted := map[string]int64{}
+		for len(deleted) < 2 {
+			event := events.next(t, leaseExpiryTimeout)
+			if event.Type != clientv3.EventTypeDelete {
+				t.Fatalf("event = %s of %s, want the DELETE of %s and of %s", event.Type, event.Kv.Key, first, second)
+			}
+			if len(deleted) == 0 {
+				if lived := time.Since(beforeGrant); lived < leaseTTL*time.Second {
+					t.Errorf("lease lived %s, want at least its %d seconds", lived, leaseTTL)
+				}
+			}
+			deleted[string(event.Kv.Key)] = event.Kv.ModRevision
+		}
+		if deleted[first] == 0 || deleted[second] == 0 {
+			t.Fatalf("deleted keys and revisions %v, want %s and %s", deleted, first, second)
+		}
+		if deleted[first] != deleted[second] {
+			t.Errorf("keys of one lease were deleted at revisions %d and %d, want one revision, the end of the lease", deleted[first], deleted[second])
 		}
 	})
 }

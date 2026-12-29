@@ -209,6 +209,10 @@ var knownDifferences = map[string]difference{
 		reason:  "kine does not keep the version of a key, it is always 0",
 		failure: "version = 0 after write 1",
 	},
+	"TestK8sLeaseSharedByKeys": {
+		reason:  "kine does not keep leases: a key lives its time to live from its own write, so the keys of one lease go one by one",
+		failure: "keys of one lease were deleted at revisions",
+	},
 }
 
 // matches reports whether the test failed the way the difference says.
