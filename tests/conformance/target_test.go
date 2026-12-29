@@ -92,15 +92,24 @@ func conform(t *testing.T, body func(t testing.TB, c *clientv3.Client)) {
 func newClient(t testing.TB, target string) *clientv3.Client {
 	t.Helper()
 
-	var endpoints []string
-	switch target {
-	case targetEtcd:
-		endpoints = startEtcd(t)
-	case targetKineSQLite:
-		endpoints = startKine(t, fmt.Sprintf("sqlite://%s/state.db?%s", t.TempDir(), sqlite.DefaultParams))
-	case targetKinePostgres:
-		endpoints = startKine(t, postgresEndpoint(t))
+	if target == targetEtcd {
+		return connect(t, target, startEtcd(t))
 	}
+	return connect(t, target, startKine(t, kineBackend(t, target)))
+}
+
+// kineBackend returns the address of an empty database for the kine target.
+func kineBackend(t testing.TB, target string) string {
+	t.Helper()
+	if target == targetKinePostgres {
+		return postgresEndpoint(t)
+	}
+	return fmt.Sprintf("sqlite://%s/state.db?%s", t.TempDir(), sqlite.DefaultParams)
+}
+
+// connect returns a client of a running server, once the server answers.
+func connect(t testing.TB, target string, endpoints []string) *clientv3.Client {
+	t.Helper()
 
 	client, err := clientv3.New(clientv3.Config{
 		Endpoints:   endpoints,
@@ -151,6 +160,14 @@ var kineDefaults = sync.OnceValue(func() endpoint.Config { return app.Config(nil
 
 func startKine(t testing.TB, backend string) []string {
 	t.Helper()
+	endpoints, _ := runKine(t, backend)
+	return endpoints
+}
+
+// runKine starts kine and returns its endpoints and what stops it. It is
+// stopped with the test at the latest.
+func runKine(t testing.TB, backend string) (endpoints []string, stop func()) {
+	t.Helper()
 
 	config := kineDefaults()
 	wg := &sync.WaitGroup{}
@@ -164,16 +181,17 @@ func startKine(t testing.TB, backend string) []string {
 	config.DisableHealthKey = true
 
 	ctx, cancel := context.WithCancel(context.Background())
-	t.Cleanup(func() {
+	stop = func() {
 		cancel()
 		wg.Wait()
-	})
+	}
+	t.Cleanup(stop)
 
 	kine, err := endpoint.Listen(ctx, config)
 	if err != nil {
 		t.Fatalf("starting kine: %v", err)
 	}
-	return kine.Endpoints
+	return kine.Endpoints, stop
 }
 
 // postgresEndpoint gives every test its own database on the server from the
