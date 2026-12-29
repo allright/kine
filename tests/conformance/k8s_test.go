@@ -297,7 +297,8 @@ func TestK8sWatchProgress(t *testing.T) {
 }
 
 // The history is compacted the way kube-apiserver does it, then a list at a
-// compacted revision fails with the compaction error.
+// compacted revision fails with the compaction error, and a list at the
+// revision the history was compacted to still works.
 func TestK8sCompact(t *testing.T) {
 	conform(t, func(t testing.TB, c *clientv3.Client) {
 		const prefix = "/registry/pods/default/"
@@ -316,6 +317,13 @@ func TestK8sCompact(t *testing.T) {
 
 		if _, err := store.List(ctx, prefix, kubernetes.ListOptions{Revision: old.Revision}); !errors.Is(err, rpctypes.ErrCompacted) {
 			t.Errorf("list at the compacted revision %d: error %v, want %v", old.Revision, err, rpctypes.ErrCompacted)
+		}
+		atKept, err := store.List(ctx, prefix, kubernetes.ListOptions{Revision: kept})
+		if err != nil {
+			t.Fatalf("list at the revision %d the history was compacted to: %v", kept, err)
+		}
+		if len(atKept.Kvs) != 3 {
+			t.Errorf("list at the revision %d the history was compacted to has %d keys, want 3", kept, len(atKept.Kvs))
 		}
 		current, err := store.List(ctx, prefix, kubernetes.ListOptions{})
 		if err != nil {
@@ -362,7 +370,7 @@ func TestK8sEventExpires(t *testing.T) {
 // A key is rewritten under a new 5 second lease every 2 seconds: in 15
 // seconds it never disappears.
 func TestK8sMasterLeaseRewrite(t *testing.T) {
-	skipKineDataRace(t, "pkg/ttl moves the deadline of a rewritten key while its expiry worker reads it")
+	skipKineDataRace(t)
 	conform(t, func(t testing.TB, c *clientv3.Client) {
 		const key = "/registry/masterleases/10.0.0.1"
 		const rewriteEvery = 2 * time.Second
@@ -379,7 +387,10 @@ func TestK8sMasterLeaseRewrite(t *testing.T) {
 
 		for observing := true; observing; {
 			select {
-			case resp := <-watch:
+			case resp, open := <-watch:
+				if !open {
+					t.Fatal("watch closed while the key was observed")
+				}
 				if err := resp.Err(); err != nil {
 					t.Fatalf("watch: %v", err)
 				}

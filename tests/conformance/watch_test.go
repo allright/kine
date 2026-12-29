@@ -40,7 +40,7 @@ func TestWatchKeyFromRevisionSeesDelete(t *testing.T) {
 
 // A key is written several times and the history is compacted past its first
 // write: a watch opened from the revision of the first write is cancelled
-// with the compaction error and a compact revision.
+// with the compaction error and the revision the history was compacted to.
 func TestWatchCompactedRevisionFails(t *testing.T) {
 	conform(t, func(t testing.TB, c *clientv3.Client) {
 		const key = "/conformance/compacted"
@@ -57,8 +57,11 @@ func TestWatchCompactedRevisionFails(t *testing.T) {
 			if !errors.Is(resp.Err(), rpctypes.ErrCompacted) {
 				t.Fatalf("watch from a compacted revision: error %v with %d events, want %v", resp.Err(), len(resp.Events), rpctypes.ErrCompacted)
 			}
-			if resp.CompactRevision <= first {
-				t.Errorf("compact revision = %d, want greater than %d, the revision asked for", resp.CompactRevision, first)
+			if !resp.Canceled {
+				t.Errorf("watch from a compacted revision is not cancelled")
+			}
+			if resp.CompactRevision != third {
+				t.Errorf("compact revision = %d, want %d, the revision the history was compacted to", resp.CompactRevision, third)
 			}
 		case <-time.After(requestTimeout):
 			t.Fatalf("watch from a compacted revision: no answer in %s", requestTimeout)

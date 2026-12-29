@@ -1,7 +1,9 @@
 package conformance
 
 import (
+	"maps"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -78,19 +80,44 @@ func TestMatchesDifference(t *testing.T) {
 	}
 }
 
-// The README table is what people read, knownDifferences is what the tests
-// enforce: every enforced difference has to be documented.
-func TestKnownDifferencesAreDocumented(t *testing.T) {
+// The README tables are what people read, the lists in target_test.go are
+// what the tests enforce: they have to name the same tests.
+func TestKnownListsMatchReadme(t *testing.T) {
 	readme, err := os.ReadFile("README.md")
 	if err != nil {
 		t.Fatal(err)
 	}
+	documented := readmeTests(string(readme))
+
 	for name, diff := range knownDifferences {
 		if diff.reason == "" || diff.failure == "" {
 			t.Errorf("%s: a known difference needs a reason and the failure it shows up as", name)
 		}
-		if !strings.Contains(string(readme), "| `"+name+"` ") {
-			t.Errorf("%s is in knownDifferences but has no row in README.md", name)
+	}
+	if got, want := documented["## Known differences from etcd"], slices.Sorted(maps.Keys(knownDifferences)); !slices.Equal(got, want) {
+		t.Errorf("README.md lists the differences %q, knownDifferences has %q", got, want)
+	}
+	if got, want := documented["## Known data races in kine"], slices.Sorted(maps.Keys(knownDataRaces)); !slices.Equal(got, want) {
+		t.Errorf("README.md lists the data races %q, knownDataRaces has %q", got, want)
+	}
+}
+
+// readmeTests returns the sorted test names of the table rows of every
+// second-level section.
+func readmeTests(readme string) map[string][]string {
+	tests := map[string][]string{}
+	section := ""
+	for line := range strings.SplitSeq(readme, "\n") {
+		if strings.HasPrefix(line, "## ") {
+			section = line
+			continue
+		}
+		if name, _, isRow := strings.Cut(strings.TrimPrefix(line, "| `"), "` |"); isRow && strings.HasPrefix(line, "| `") {
+			tests[section] = append(tests[section], name)
 		}
 	}
+	for _, names := range tests {
+		slices.Sort(names)
+	}
+	return tests
 }
