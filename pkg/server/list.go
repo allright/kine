@@ -87,13 +87,17 @@ func (l *LimitedServer) listSorted(ctx context.Context, key, end string, revisio
 		return nil, err
 	}
 
+	count := int64(len(kvs))
 	sortKVs(kvs, r.SortOrder)
-	if r.Limit > 0 && int64(len(kvs)) > r.Limit {
+	more := r.Limit > 0 && int64(len(kvs)) > r.Limit
+	if more {
 		kvs = kvs[:r.Limit]
 	}
 
 	return &RangeResponse{
 		Header: &etcdserverpb.ResponseHeader{Revision: currentRev},
 		Kvs:    kvs,
+		More:   more,
+		Count:  count,
 	}, nil
 }
