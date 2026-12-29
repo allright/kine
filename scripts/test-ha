@@ -1,0 +1,36 @@
+#!/bin/bash
+# Fault tests of two kine servers on one PostgreSQL: clients fight for a
+# lock while the servers, the clients and the way to the database are
+# broken. Needs docker; starts only its own containers, kine-ha-<run>-*, and
+# removes them at the end, also after a failure. The arguments go to go test:
+#
+#   ./scripts/test-ha                               # everything, once
+#   ./scripts/test-ha -run TestKillHolderKine -count=10
+set -e
+cd $(dirname $0)/..
+
+unset HTTPS_PROXY https_proxy HTTP_PROXY http_proxy
+
+export KINE_HA_RUN=${KINE_HA_RUN:-$$}
+RUN_DIR=/tmp/kine-ha/$KINE_HA_RUN
+
+cleanup() {
+    # what a run that was cut short has left: its kine processes run from
+    # the directory of the run, its containers carry the label of the run
+    pkill -9 -f "^$RUN_DIR/" 2>/dev/null || true
+    local left=$(docker ps -aq --filter label=kine-ha-run=$KINE_HA_RUN)
+    if [ -n "$left" ]; then
+        docker rm -f -v $left >/dev/null
+    fi
+    docker network rm kine-ha-$KINE_HA_RUN-net >/dev/null 2>&1 || true
+}
+trap cleanup EXIT
+
+mkdir -p $RUN_DIR
+if [ -z "$KINE_HA_BIN" ]; then
+    echo Building Kine
+    go build -o $RUN_DIR/kine .
+    export KINE_HA_BIN=$RUN_DIR/kine
+fi
+
+go test -tags ha -count=1 -timeout 60m "$@" ./tests/ha/...

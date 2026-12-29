@@ -2,7 +2,7 @@ package ha
 
 import (
 	"fmt"
-	"sort"
+	"slices"
 	"testing"
 	"time"
 
@@ -33,7 +33,7 @@ func holdsOf(events []event) []hold {
 			delete(open, e.who)
 		}
 	}
-	sort.SliceStable(holds, func(i, j int) bool { return holds[i].from.Before(holds[j].from) })
+	slices.SortStableFunc(holds, func(a, b hold) int { return a.from.Compare(b.from) })
 	return holds
 }
 
