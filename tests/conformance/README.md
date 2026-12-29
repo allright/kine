@@ -21,7 +21,7 @@ KINE_CONFORMANCE_DSN='postgres://postgres:pw@127.0.0.1:<port>/postgres?sslmode=d
 - `-count=1` on PostgreSQL: the server is not a part of what `go test` caches a result by.
 - Every test gets its own server; on PostgreSQL every test gets its own database, so point `KINE_CONFORMANCE_DSN` at a throw-away server.
 - Add `-v` to see the known differences: they are reported as skipped tests with the reason.
-- The tests of two kine on one database (`twokine_test.go`) run on the `kine-postgres` target only and are skipped on the others.
+- The tests of two kine on one database (`twokine_test.go`, `twokine_pages_test.go`) run on the `kine-postgres` target only and are skipped on the others.
 
 ## Known differences from etcd
 
