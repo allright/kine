@@ -14,12 +14,14 @@ import (
 // fakeLessor answers with what it is given.
 type fakeLessor struct {
 	id, ttl int64
+	exists  bool
 	err     error
 }
 
 func (l *fakeLessor) Grant(context.Context, int64) (int64, error) { return l.id, l.err }
 func (l *fakeLessor) Renew(context.Context, int64) (int64, error) { return l.ttl, l.err }
 func (l *fakeLessor) Revoke(context.Context, int64) error         { return l.err }
+func (l *fakeLessor) Exists(context.Context, int64) (bool, error) { return l.exists, l.err }
 
 // keepAliveStream gives out its requests, then ends, and keeps the answers.
 type keepAliveStream struct {

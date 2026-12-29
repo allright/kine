@@ -188,4 +188,7 @@ type Lessor interface {
 	// Revoke ends the lease; it returns ErrLeaseNotFound for a lease that
 	// does not exist.
 	Revoke(ctx context.Context, id int64) error
+	// Exists tells whether the lease is there. An error means that it is
+	// not known, never that the lease is not there.
+	Exists(ctx context.Context, id int64) (bool, error)
 }

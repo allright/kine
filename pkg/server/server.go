@@ -34,6 +34,7 @@ func New(backend Backend, lessor Lessor, scheme string, notifyInterval time.Dura
 		limited: &LimitedServer{
 			notifyInterval: notifyInterval,
 			backend:        backend,
+			lessor:         lessor,
 			scheme:         scheme,
 		},
 	}
