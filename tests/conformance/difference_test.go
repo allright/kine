@@ -67,6 +67,7 @@ func TestMatchesDifference(t *testing.T) {
 		{"the listed failure", []string{"lease id = 5, want unique"}, true},
 		{"another failure", []string{"context deadline exceeded"}, false},
 		{"the listed failure after another one", []string{"context deadline exceeded", "lease id = 5"}, false},
+		{"another failure after the listed one", []string{"lease id = 5", "value lost"}, false},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
