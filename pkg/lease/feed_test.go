@@ -2,10 +2,12 @@ package lease
 
 import (
 	"context"
+	"sync"
 	"testing"
 	"testing/synctest"
 	"time"
 
+	"github.com/k3s-io/kine/pkg/server"
 	"go.uber.org/goleak"
 )
 
@@ -13,10 +15,80 @@ func TestMain(m *testing.M) {
 	goleak.VerifyTestMain(m)
 }
 
+// brokenWatch is a storage whose first watch is the given one; the later
+// ones are watches of the storage.
+type brokenWatch struct {
+	server.Backend
+	mu    sync.Mutex
+	first *server.WatchResult
+}
+
+func (s *brokenWatch) Watch(ctx context.Context, revision int64) server.WatchResult {
+	s.mu.Lock()
+	first := s.first
+	s.first = nil
+	s.mu.Unlock()
+	if first != nil {
+		return *first
+	}
+	return s.Backend.Watch(ctx, revision)
+}
+
 // The watch of the storage fails with the compaction error: the lessor
-// lists the leases again and goes on ending them.
+// lists the leases again and goes on ending them. The same when the watch
+// ends another way.
 func TestFeedRestartsAfterCompaction(t *testing.T) {
-	t.Skip("TODO: not written yet")
+	failed := make(chan error, 1)
+	failed <- server.ErrCompacted
+	closed := make(chan server.EventBatch)
+	close(closed)
+
+	for _, test := range []struct {
+		name  string
+		watch server.WatchResult
+	}{
+		{name: "the start of the watch is compacted", watch: server.WatchResult{CompactRevision: 5, Eventc: make(chan server.EventBatch), Errorc: make(chan error)}},
+		{name: "the watch fails", watch: server.WatchResult{Eventc: make(chan server.EventBatch), Errorc: failed}},
+		{name: "the watch is closed", watch: server.WatchResult{Eventc: closed, Errorc: make(chan error)}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				ctx := t.Context()
+				storage := newStorage(t)
+				granter, lessor := New(storage), New(&brokenWatch{Backend: storage, first: &test.watch})
+				lessor.jitter = 0
+				go lessor.Run(ctx)
+				synctest.Wait()
+				start := time.Now()
+
+				// the watch has ended: the lessor finds this lease when it
+				// lists again, a second later
+				listed := grant(ctx, t, granter, 10)
+				sleepUntil(t, start, 5*time.Second)
+				// and this one by the new watch
+				watched := grant(ctx, t, granter, 10)
+
+				// 10 s and the grace period of 2 s after they were seen
+				for _, at := range []struct {
+					after           time.Duration
+					listed, watched bool
+				}{
+					{after: 13*time.Second - time.Millisecond, listed: true, watched: true},
+					{after: 13*time.Second + time.Millisecond, listed: false, watched: true},
+					{after: 17*time.Second - time.Millisecond, listed: false, watched: true},
+					{after: 17*time.Second + time.Millisecond, listed: false, watched: false},
+				} {
+					sleepUntil(t, start, at.after)
+					if there := stored(ctx, t, storage, listed) != nil; there != at.listed {
+						t.Errorf("the lease granted while the watch was down: there %v after %s, want %v", there, at.after, at.listed)
+					}
+					if there := stored(ctx, t, storage, watched) != nil; there != at.watched {
+						t.Errorf("the lease granted after the watch was up again: there %v after %s, want %v", there, at.after, at.watched)
+					}
+				}
+			})
+		})
+	}
 }
 
 // A lease is in the storage and no event of it came: after the reconcile it
