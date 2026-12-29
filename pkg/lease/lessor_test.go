@@ -242,13 +242,170 @@ func TestRenewRewritesRecord(t *testing.T) {
 // The storage answers with an error: Renew returns an error and never a
 // time to live.
 func TestRenewDuringOutageReturnsError(t *testing.T) {
-	t.Skip("TODO: not written yet")
+	down := errors.New("storage is down")
+
+	t.Run("the read fails", func(t *testing.T) {
+		ttl, err := New(&failingStorage{Backend: newStorage(t), err: down}).Renew(t.Context(), server.FirstLeaseID+5)
+		if !errors.Is(err, down) || ttl != 0 {
+			t.Errorf("renew: time to live %d, error %v, want 0 and %v", ttl, err, down)
+		}
+	})
+
+	t.Run("the write fails", func(t *testing.T) {
+		ctx := t.Context()
+		storage := newStorage(t)
+		id, err := New(storage).Grant(ctx, 60)
+		if err != nil {
+			t.Fatalf("grant: %v", err)
+		}
+
+		ttl, err := New(&readOnlyStorage{Backend: storage, err: down}).Renew(ctx, id)
+		if !errors.Is(err, down) || ttl != 0 {
+			t.Errorf("renew: time to live %d, error %v, want 0 and %v", ttl, err, down)
+		}
+	})
+}
+
+// readOnlyStorage reads, and answers every update with its error.
+type readOnlyStorage struct {
+	server.Backend
+	err error
+}
+
+func (s *readOnlyStorage) Update(context.Context, string, []byte, int64, int64) (int64, *server.KeyValue, bool, error) {
+	return 0, nil, false, s.err
+}
+
+// A record that does not hold a time to live is not renewed: Renew returns
+// an error, not a time to live.
+func TestRenewBrokenRecordReturnsError(t *testing.T) {
+	for _, value := range []string{"", "soon", "0", "-5", "1073741824"} {
+		t.Run(value, func(t *testing.T) {
+			ctx := t.Context()
+			storage := newStorage(t)
+			const id = server.FirstLeaseID + 5
+			if _, err := storage.Create(ctx, fmt.Sprintf("/kine/leases/%d", id), []byte(value), 0); err != nil {
+				t.Fatal(err)
+			}
+			written := stored(ctx, t, storage, id)
+
+			ttl, err := New(storage).Renew(ctx, id)
+			if err == nil || ttl != 0 {
+				t.Errorf("renew: time to live %d, error %v, want 0 and an error", ttl, err)
+			}
+			if left := stored(ctx, t, storage, id); left == nil || left.ModRevision != written.ModRevision {
+				t.Errorf("record is %v after the renewal, want it untouched at the revision %d", left, written.ModRevision)
+			}
+		})
+	}
 }
 
 // Two renewals of one lease at once: both are answered with the time to
 // live of the lease, none with 0.
 func TestRenewRetriesOnConcurrentRenew(t *testing.T) {
-	t.Skip("TODO: not written yet")
+	grantOn := func(t *testing.T, storage server.Backend) int64 {
+		t.Helper()
+		id, err := New(storage).Grant(t.Context(), 60)
+		if err != nil {
+			t.Fatalf("grant: %v", err)
+		}
+		return id
+	}
+
+	// the 5th try goes through
+	for _, overtaken := range []int{1, 4} {
+		t.Run(fmt.Sprintf("overtaken %d times", overtaken), func(t *testing.T) {
+			storage := newStorage(t)
+			id := grantOn(t, storage)
+			racing := &racingStorage{Backend: storage, races: overtaken}
+
+			ttl, err := New(racing).Renew(t.Context(), id)
+			if err != nil || ttl != 60 {
+				t.Errorf("renew: time to live %d, error %v, want 60 and no error", ttl, err)
+			}
+			if racing.updates != overtaken+1 {
+				t.Errorf("%d writes of the record, want %d", racing.updates, overtaken+1)
+			}
+		})
+	}
+
+	t.Run("overtaken 5 times: an error, never a time to live of 0", func(t *testing.T) {
+		storage := newStorage(t)
+		id := grantOn(t, storage)
+		racing := &racingStorage{Backend: storage, races: 5}
+
+		ttl, err := New(racing).Renew(t.Context(), id)
+		if !errors.Is(err, errRenewOvertaken) || ttl != 0 {
+			t.Errorf("renew: time to live %d, error %v, want 0 and %v", ttl, err, errRenewOvertaken)
+		}
+		if racing.updates != 5 {
+			t.Errorf("%d writes of the record, want 5", racing.updates)
+		}
+	})
+
+	t.Run("revoked meanwhile: a time to live of 0", func(t *testing.T) {
+		ctx := t.Context()
+		storage := newStorage(t)
+		id := grantOn(t, storage)
+		racing := &racingStorage{Backend: storage, deletes: true}
+
+		ttl, err := New(racing).Renew(ctx, id)
+		if err != nil || ttl != 0 {
+			t.Errorf("renew: time to live %d, error %v, want 0 and no error", ttl, err)
+		}
+		if stored(ctx, t, storage, id) != nil {
+			t.Error("the renewal brought the record of the revoked lease back")
+		}
+	})
+
+	t.Run("two renewals at once", func(t *testing.T) {
+		storage := newStorage(t)
+		id := grantOn(t, storage)
+		lessor := New(storage)
+		type renewed struct {
+			ttl int64
+			err error
+		}
+		results := make(chan renewed, 2)
+		var wg sync.WaitGroup
+		for range cap(results) {
+			wg.Go(func() {
+				ttl, err := lessor.Renew(t.Context(), id)
+				results <- renewed{ttl, err}
+			})
+		}
+		wg.Wait()
+		close(results)
+		for result := range results {
+			if result.err != nil || result.ttl != 60 {
+				t.Errorf("renew: time to live %d, error %v, want 60 and no error", result.ttl, result.err)
+			}
+		}
+	})
+}
+
+// racingStorage lets another writer get to the record first: before each of
+// the first races updates it renews the record itself, or deletes it.
+type racingStorage struct {
+	server.Backend
+	races   int
+	deletes bool
+	updates int
+}
+
+func (s *racingStorage) Update(ctx context.Context, key string, value []byte, revision, lease int64) (int64, *server.KeyValue, bool, error) {
+	s.updates++
+	if s.deletes {
+		if _, _, _, err := s.Backend.Delete(ctx, key, revision); err != nil {
+			return 0, nil, false, err
+		}
+	} else if s.races > 0 {
+		s.races--
+		if _, _, _, err := s.Backend.Update(ctx, key, value, revision, lease); err != nil {
+			return 0, nil, false, err
+		}
+	}
+	return s.Backend.Update(ctx, key, value, revision, lease)
 }
 
 // The lease number 60, below 1<<30: Renew answers with a time to live of 0,
