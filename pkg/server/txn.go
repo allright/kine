@@ -101,10 +101,26 @@ func (t *singleKeyTxn) holds(kv *KeyValue) bool {
 // singleKeyTxn runs the transaction. The comparison and the write are one
 // step for the storage: the write names the revision it replaces.
 func (l *LimitedServer) singleKeyTxn(ctx context.Context, t singleKeyTxn) (*etcdserverpb.TxnResponse, error) {
+	if t.put != nil {
+		if err := l.checkSessionLease(ctx, t.put.Lease); err != nil {
+			return nil, err
+		}
+	}
 	if t.revision == 0 && t.put != nil {
 		return l.createTxn(ctx, t)
 	}
 	return l.compareTxn(ctx, t)
+}
+
+// checkSessionLease refuses a write of a recipe under a lease that is not
+// there. A number of the old kind is refused as well: it is the time to live
+// of a key of kube-apiserver, and two sessions that wrote under one such
+// number would share their key.
+func (l *LimitedServer) checkSessionLease(ctx context.Context, lease int64) error {
+	if lease != 0 && IsLegacyLease(lease) {
+		return ErrLeaseNotFound
+	}
+	return l.checkLease(ctx, lease)
 }
 
 // createTxn runs a transaction that creates its key when the key is not
