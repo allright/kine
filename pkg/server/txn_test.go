@@ -10,6 +10,8 @@ import (
 	"github.com/k3s-io/kine/pkg/drivers/memory"
 	"github.com/k3s-io/kine/pkg/server"
 	"go.etcd.io/etcd/api/v3/etcdserverpb"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 )
 
 const (
@@ -141,4 +143,133 @@ func TestRecipeTxnRejectsLegacyLease(t *testing.T) {
 			}
 		})
 	}
+}
+
+// contendedBackend lets another writer in right before a conditional write
+// of the transaction, as many times as it is told.
+type contendedBackend struct {
+	server.Backend
+	other   func(ctx context.Context)
+	times   int
+	updates int
+	deletes int
+}
+
+func (b *contendedBackend) interfere(ctx context.Context) {
+	if b.times > 0 {
+		b.times--
+		b.other(ctx)
+	}
+}
+
+func (b *contendedBackend) Update(ctx context.Context, key string, value []byte, revision, lease int64) (int64, *server.KeyValue, bool, error) {
+	b.updates++
+	b.interfere(ctx)
+	return b.Backend.Update(ctx, key, value, revision, lease)
+}
+
+func (b *contendedBackend) Delete(ctx context.Context, key string, revision int64) (int64, *server.KeyValue, bool, error) {
+	b.deletes++
+	b.interfere(ctx)
+	return b.Backend.Delete(ctx, key, revision)
+}
+
+// The key of a proclaim or a resign is written by somebody else between
+// the read of the transaction and its write. The transaction is worked out
+// anew. The key still has the create revision asked for: the write is made
+// and the answer is a success at the revision of that write. The key was
+// made anew meanwhile, with another create revision: the answer is a failed
+// comparison and the key of the other writer stays. The key is written at
+// every one of 5 attempts: the answer is Unavailable.
+func TestTxnRetriesWhenKeyChangesUnderneath(t *testing.T) {
+	rewrite := func(t *testing.T, storage server.Backend) func(context.Context) {
+		return func(ctx context.Context) {
+			kv := stored(t, storage, lockKey)
+			if _, _, ok, err := storage.Update(ctx, lockKey, []byte("other"), kv.ModRevision, 0); err != nil || !ok {
+				t.Errorf("the write of the other writer: ok %v, error %v", ok, err)
+			}
+		}
+	}
+	remake := func(t *testing.T, storage server.Backend) func(context.Context) {
+		return func(ctx context.Context) {
+			if _, _, ok, err := storage.Delete(ctx, lockKey, 0); err != nil || !ok {
+				t.Errorf("the delete of the other writer: ok %v, error %v", ok, err)
+			}
+			if _, err := storage.Create(ctx, lockKey, []byte("other"), 0); err != nil {
+				t.Errorf("the create of the other writer: %v", err)
+			}
+		}
+	}
+	cases := []struct {
+		name  string
+		txn   func(created int64) *etcdserverpb.TxnRequest
+		other func(*testing.T, server.Backend) func(context.Context)
+		times int
+		// wantValue is the value of the key in the end; empty for no key.
+		wantSucceeded bool
+		wantValue     string
+		wantWrites    int
+	}{
+		{name: "proclaim of a rewritten key", txn: func(c int64) *etcdserverpb.TxnRequest { return proclaimTxn(lockKey, c, 0) }, other: rewrite, times: 1, wantSucceeded: true, wantValue: "v", wantWrites: 2},
+		{name: "proclaim of a key rewritten four times", txn: func(c int64) *etcdserverpb.TxnRequest { return proclaimTxn(lockKey, c, 0) }, other: rewrite, times: 4, wantSucceeded: true, wantValue: "v", wantWrites: 5},
+		{name: "resign of a rewritten key", txn: func(c int64) *etcdserverpb.TxnRequest { return resignTxn(lockKey, c) }, other: rewrite, times: 1, wantSucceeded: true, wantValue: "", wantWrites: 2},
+		{name: "proclaim of a key made anew", txn: func(c int64) *etcdserverpb.TxnRequest { return proclaimTxn(lockKey, c, 0) }, other: remake, times: 1, wantValue: "other", wantWrites: 1},
+		{name: "resign of a key made anew", txn: func(c int64) *etcdserverpb.TxnRequest { return resignTxn(lockKey, c) }, other: remake, times: 1, wantValue: "other", wantWrites: 1},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			storage := memoryBackend(t)
+			created, err := storage.Create(t.Context(), lockKey, []byte("first"), 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			backend := &contendedBackend{Backend: storage, other: tc.other(t, storage), times: tc.times}
+			kv := server.New(backend, &askedLessor{}, "", 0, "")
+
+			resp, err := kv.Txn(t.Context(), tc.txn(created))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if resp.Succeeded != tc.wantSucceeded || len(resp.Responses) != map[bool]int{true: 1, false: 0}[tc.wantSucceeded] {
+				t.Errorf("succeeded %v with answers %v, want succeeded %v", resp.Succeeded, resp.Responses, tc.wantSucceeded)
+			}
+			if writes := backend.updates + backend.deletes; writes != tc.wantWrites {
+				t.Errorf("%d writes were tried, want %d", writes, tc.wantWrites)
+			}
+			left := stored(t, storage, lockKey)
+			if tc.wantValue == "" {
+				if left != nil {
+					t.Fatalf("the key is left as %+v, want it deleted", left)
+				}
+				return
+			}
+			if left == nil || string(left.Value) != tc.wantValue {
+				t.Fatalf("the key is left as %+v, want the value %q", left, tc.wantValue)
+			}
+			if tc.wantSucceeded && (resp.Header.Revision != left.ModRevision || left.CreateRevision != created) {
+				t.Errorf("header revision %d, key at mod revision %d with create revision %d; want the header at the write and the create revision %d", resp.Header.Revision, left.ModRevision, left.CreateRevision, created)
+			}
+		})
+	}
+
+	t.Run("a key rewritten at every attempt", func(t *testing.T) {
+		storage := memoryBackend(t)
+		created, err := storage.Create(t.Context(), lockKey, []byte("first"), 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		backend := &contendedBackend{Backend: storage, other: rewrite(t, storage), times: 100}
+		kv := server.New(backend, &askedLessor{}, "", 0, "")
+
+		resp, err := kv.Txn(t.Context(), proclaimTxn(lockKey, created, 0))
+		if status.Code(err) != codes.Unavailable {
+			t.Errorf("answer %v, error %v; want the code Unavailable", resp, err)
+		}
+		if backend.updates != 5 {
+			t.Errorf("%d writes were tried, want 5", backend.updates)
+		}
+		if left := stored(t, storage, lockKey); string(left.Value) != "other" {
+			t.Errorf("the key is left with the value %q, want the one of the other writer", left.Value)
+		}
+	})
 }
