@@ -273,7 +273,59 @@ func TestWaitSettledHonoursContext(t *testing.T) {
 // revision. Fill is called for it, WaitSettled and SettledRevision do not return
 // before the initial pass ends, and the events of the pass are not sent to watchers.
 func TestInitialPassFillsOldGaps(t *testing.T) {
-	t.Skip("TODO: not written yet")
+	synctest.Test(t, func(t *testing.T) {
+		db := fakedb.New(t)
+		db.PutRange(6, 14)
+		db.PutRange(16, 20)
+		db.CompactTo(5)
+		db.FillFunc = func(context.Context, int64) error {
+			if len(db.Fills()) < 3 {
+				return errFill
+			}
+			return db.InsertFill(15)
+		}
+		s, events := startPoll(t, db)
+		below := waitSettled(t, s, 14)
+		revision := make(chan int64, 1)
+		go func() {
+			rev, err := s.SettledRevision(t.Context())
+			if err != nil {
+				t.Error(err)
+			}
+			revision <- rev
+		}()
+
+		for range 10 {
+			if len(db.Fills()) == 2 {
+				break
+			}
+			wantSent(t, sentWithin(t, events, time.Second))
+		}
+		if fills := db.Fills(); !slices.Equal(fills, []int64{15, 15}) {
+			t.Fatalf("Fill called for %v in 10 seconds, want [15 15]", fills)
+		}
+		select {
+		case err := <-below:
+			t.Fatalf("WaitSettled(14) returned %v before the initial pass ended", err)
+		case rev := <-revision:
+			t.Fatalf("SettledRevision returned %d before the initial pass ended", rev)
+		default:
+		}
+
+		wantSent(t, sentWithin(t, events, 5*time.Second))
+		if err := <-below; err != nil {
+			t.Errorf("WaitSettled(14) returned %v", err)
+		}
+		if rev := <-revision; rev != 20 {
+			t.Errorf("SettledRevision is %d after the initial pass, want 20", rev)
+		}
+		if first := db.Queries()[0]; first != 5 {
+			t.Errorf("the initial pass read the log after revision %d, want 5, the compact revision", first)
+		}
+
+		db.Put(21)
+		wantSent(t, sentWithin(t, events, 5*time.Second), 21)
+	})
 }
 
 // TestCompactedNumbersAreNotGaps: during the initial pass the compact
