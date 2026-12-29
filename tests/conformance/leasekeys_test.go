@@ -7,7 +7,9 @@ import (
 	"testing"
 	"time"
 
+	"go.etcd.io/etcd/api/v3/v3rpc/rpctypes"
 	clientv3 "go.etcd.io/etcd/client/v3"
+	"go.etcd.io/etcd/client/v3/kubernetes"
 )
 
 const (
@@ -215,5 +217,62 @@ func TestPutWithoutLeaseDetaches(t *testing.T) {
 		wantDeletes(t, &events, leaseExpiryTimeout, witness)
 		time.Sleep(settleTime)
 		wantStoredAt(ctx, t, c, key, freed)
+	})
+}
+
+// A write under a lease number nobody has granted, and under a lease that
+// was revoked, is refused with ErrLeaseNotFound, whichever way it comes: a
+// plain put of a new key and over a key, the create and the update of
+// kube-apiserver. Nothing is written.
+func TestPutUnknownLease(t *testing.T) {
+	conform(t, func(t testing.TB, c *clientv3.Client) {
+		const fresh = "/locks/unknown/new"
+		const existing = "/locks/unknown/existing"
+		ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+		defer cancel()
+
+		revoked := grantFor(ctx, t, c, heldLease)
+		if _, err := c.Revoke(ctx, revoked); err != nil {
+			t.Fatalf("revoke: %v", err)
+		}
+		written := putPlain(ctx, t, c, existing, clientv3.NoLease)
+
+		leases := []struct {
+			name string
+			id   clientv3.LeaseID
+		}{
+			{"a number nobody has granted", 1<<30 + 777},
+			{"a revoked lease", revoked},
+		}
+		for _, lease := range leases {
+			writes := []struct {
+				name  string
+				write func() error
+			}{
+				{"put of a new key", func() error {
+					_, err := c.Put(ctx, fresh, "value", clientv3.WithLease(lease.id))
+					return err
+				}},
+				{"put over a key", func() error {
+					_, err := c.Put(ctx, existing, "value", clientv3.WithLease(lease.id))
+					return err
+				}},
+				{"create", func() error {
+					_, err := apiserver(c).OptimisticPut(ctx, fresh, []byte("value"), 0, kubernetes.PutOptions{LeaseID: lease.id})
+					return err
+				}},
+				{"update", func() error {
+					_, err := apiserver(c).OptimisticPut(ctx, existing, []byte("value"), written, kubernetes.PutOptions{LeaseID: lease.id})
+					return err
+				}},
+			}
+			for _, w := range writes {
+				if err := w.write(); err != rpctypes.ErrLeaseNotFound {
+					t.Errorf("%s under %s: error %v, want %v", w.name, lease.name, err, rpctypes.ErrLeaseNotFound)
+				}
+			}
+		}
+		wantNoKeys(ctx, t, c, fresh)
+		wantStoredAt(ctx, t, c, existing, written)
 	})
 }
