@@ -150,6 +150,7 @@ func TestListSortedRefusesHugeRange(t *testing.T) {
 				Key:        []byte("/a/"),
 				RangeEnd:   []byte("/a0"),
 				Limit:      1,
+				SortOrder:  etcdserverpb.RangeRequest_ASCEND,
 				SortTarget: etcdserverpb.RangeRequest_CREATE,
 			})
 			if status.Code(err) != tt.code {
