@@ -313,3 +313,38 @@ func TestLegacyLeaseKeysUntouched(t *testing.T) {
 		}
 	})
 }
+
+// wantKeys checks which of the keys are in the storage.
+func wantKeys(ctx context.Context, t *testing.T, storage server.Backend, there bool, when string, keys ...string) {
+	t.Helper()
+	for _, key := range keys {
+		if got := keyStored(ctx, t, storage, key) != nil; got != there {
+			t.Errorf("%s: key %s is there: %v, want %v", when, key, got, there)
+		}
+	}
+}
+
+// The keys of a lease that is not renewed are there for its whole time to
+// live, and are deleted right after the lessor has ended the lease.
+func TestKeysGoWhenLeaseEndsHere(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx := t.Context()
+		storage := newStorage(t)
+		lessor := New(storage)
+		go lessor.Run(ctx)
+		synctest.Wait()
+		start := time.Now()
+
+		id := grant(ctx, t, lessor, 10)
+		const first, second = "/locks/a", "/locks/b"
+		putUnder(ctx, t, storage, first, id)
+		putUnder(ctx, t, storage, second, id)
+		sleepUntil(t, start, 10*time.Second-time.Millisecond)
+		wantKeys(ctx, t, storage, true, "before the end of the lease", first, second)
+		sleepUntil(t, start, 10*time.Second+time.Millisecond)
+		if stored(ctx, t, storage, id) != nil {
+			t.Fatal("the lease is still there after 10 s")
+		}
+		wantKeys(ctx, t, storage, false, "right after the end of the lease", first, second)
+	})
+}
