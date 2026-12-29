@@ -32,8 +32,11 @@ func (s *KVServerBridge) LeaseGrant(ctx context.Context, req *etcdserverpb.Lease
 	}, nil
 }
 
-func (s *KVServerBridge) LeaseRevoke(context.Context, *etcdserverpb.LeaseRevokeRequest) (*etcdserverpb.LeaseRevokeResponse, error) {
-	return nil, errors.New("lease revoke is not supported")
+func (s *KVServerBridge) LeaseRevoke(ctx context.Context, req *etcdserverpb.LeaseRevokeRequest) (*etcdserverpb.LeaseRevokeResponse, error) {
+	if err := s.lessor.Revoke(ctx, req.ID); err != nil {
+		return nil, err
+	}
+	return &etcdserverpb.LeaseRevokeResponse{Header: &etcdserverpb.ResponseHeader{}}, nil
 }
 
 // LeaseKeepAlive renews the lease of every request of the stream. A lease

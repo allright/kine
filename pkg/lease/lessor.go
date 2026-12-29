@@ -92,5 +92,12 @@ func (l *Lessor) Renew(ctx context.Context, id int64) (int64, error) {
 }
 
 func (l *Lessor) Revoke(ctx context.Context, id int64) error {
-	return errors.New("lease revoke is not supported")
+	_, _, revoked, err := l.storage.Delete(ctx, recordKey(id), 0)
+	if err != nil {
+		return err
+	}
+	if !revoked {
+		return server.ErrLeaseNotFound
+	}
+	return nil
 }
