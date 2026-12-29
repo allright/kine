@@ -92,10 +92,29 @@ func (l *LimitedServer) listSorted(ctx context.Context, key, end string, revisio
 		return nil, unsupported("sorted or filtered range of all keys at a revision")
 	}
 
+	// This is how a session reads the queue of a mutex or an election, and
+	// it opens its watch from the revision of the answer. The highest
+	// revision of the storage may be above a row that is still to commit: a
+	// delete of the key the session waits for, committed below it, would
+	// never be sent to that watch. So the read is made at the settled
+	// revision, where a backend has one, and answered with it.
+	settled := int64(0)
+	if revision == 0 && key != "" && l.waiter != nil {
+		var err error
+		if settled, err = l.waiter.SettledRevision(ctx); err != nil {
+			return nil, err
+		}
+		revision = settled
+	}
+
 	currentRev, kvs, err := l.backend.List(ctx, key, end, maxSortedKeys+1, revision, r.KeysOnly)
 	logrus.Tracef("LIST SORTED key=%s, end=%s, revision=%d, currentRev=%d count=%d, limit=%d, keysOnly=%v", key, end, revision, currentRev, len(kvs), r.Limit, r.KeysOnly)
 	if err != nil {
 		return nil, err
+	}
+
+	if settled != 0 {
+		currentRev = settled
 	}
 
 	if len(kvs) > maxSortedKeys {
