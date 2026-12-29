@@ -193,14 +193,12 @@ func (l *Lessor) end(ctx context.Context, e expiring) {
 		l.retry(e)
 		return
 	}
-	if ended {
+	if ended || record == nil {
+		// no record: the lease was ended, maybe by a delete of this lessor
+		// whose answer was lost
 		l.forget(e.id, revision)
 		// right after the lease: its keys do not outlive it
 		l.deleteKeys(ctx, l.keysOf(e.id))
-		return
-	}
-	if record == nil {
-		l.forget(e.id, revision)
 		return
 	}
 	if record.ModRevision == e.revision {
