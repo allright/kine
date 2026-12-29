@@ -21,6 +21,7 @@ KINE_CONFORMANCE_DSN='postgres://postgres:pw@127.0.0.1:<port>/postgres?sslmode=d
 - `-count=1` on PostgreSQL: the server is not a part of what `go test` caches a result by.
 - Every test gets its own server; on PostgreSQL every test gets its own database, so point `KINE_CONFORMANCE_DSN` at a throw-away server.
 - Add `-v` to see the known differences: they are reported as skipped tests with the reason.
+- The tests of two kine on one database (`twokine_test.go`, `twokine_pages_test.go`) run on the `kine-postgres` target only and are skipped on the others.
 
 ## Known differences from etcd
 
@@ -29,7 +30,16 @@ A test in this table is still run on kine. It has to fail there with the listed 
 | Test | etcd | kine |
 |------|------|------|
 | `TestKeyVersionCountsWrites` | the version of a key counts its writes since creation: 1, 2, 3 | kine does not keep the version, it is always 0 |
-| `TestK8sLeaseSharedByKeys` | two keys written a second apart under one lease are deleted together, in one revision, when the lease ends | kine does not keep leases: each key is deleted its time to live after its own write, in a revision of its own |
+| `TestK8sLeaseSharedByKeys` | two keys written a second apart under one lease are deleted together, in one revision, when the lease ends | kine deletes the keys of an ended lease one after another, right after the lease: every delete is a revision of its own |
+
+## Checked on kine only
+
+A test in this table is skipped on etcd: what it checks is a decision of kine, and etcd does it another way.
+
+| Test | etcd | kine |
+|------|------|------|
+| `TestLegacyLeaseKeyExpiresOnKine` | a key cannot be written under a lease that was not granted | a lease number below 2^30 that was not granted is the time to live of the key, in seconds, as it was before kine kept leases |
+| `TestGrantWithIDRejectedOnKine` | a grant may ask for a lease number of its own | kine chooses the number: such a grant is refused with `InvalidArgument` |
 
 ## Refusals and differences without a conformance test
 
@@ -44,6 +54,10 @@ What kine refuses on purpose or answers in its own way. The tests of kine itself
 | `Range` over all keys at an earlier revision, not sorted | returns the keys | no keys and count 0 on the SQL backends | |
 | `Range` over all keys | only the keys of clients | on the SQL backends also the row kine keeps its compact revision in; it is a part of the count | |
 | `Range` over all keys with a limit | at most `limit` keys | the SQL backends ignore the limit: all keys but the last one; the key expiry relies on it for its first page | |
+| `LeaseGrant` with a time to live of 0 or below | raises it to the shortest time to live of the server | refused like one that is too long, with `ErrLeaseTTLTooLarge` | `TestGrantRejectsBadTTL` |
+| `LeaseGrant` with 10000 live leases | grants | `ResourceExhausted`; a kine counts the leases it has seen, one granted through another kine a moment ago is not in the count yet | `TestGrantRefusedAboveLimit` |
+| The end of a lease that is not kept alive | the leader ends it some time after its time to live | the kine that granted it ends it at its time to live; when that kine is gone, another one does a tenth of the time to live, at least 2 seconds, and up to a second later; a kine counts the time from the renewal it has seen, one that has just started from its start | `TestForeignLeaseWaitsGrace` |
+| A lease record under `/kine/leases/` that holds no time to live | there are no such records | the lease is never ended; kine logs it once for every write of the record | `TestBrokenRecordIsLoggedOnce` |
 | `Range` sorted by key, version, mod revision or value | sorts | `Unimplemented` | `TestRangeUnsupportedSortStillRejected` |
 | `Range` with `MinCreateRevision`, `MinModRevision`, `MaxModRevision` or `Serializable` | filters, or reads without consensus | `Unimplemented` | `TestRangeUnsupportedSortStillRejected` |
 | `Range` with the sort target create revision, no sort order and a limit | sorts only the first limit + 1 keys by name | sorts the whole range | |

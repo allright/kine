@@ -9,7 +9,7 @@ import (
 
 // There is nothing an alarm could be raised for: raising one is refused.
 func TestAlarmActivateRejected(t *testing.T) {
-	kv := server.New(nil, "", 0, "")
+	kv := server.New(nil, nil, "", 0, "")
 
 	resp, err := kv.Alarm(t.Context(), &etcdserverpb.AlarmRequest{
 		Action: etcdserverpb.AlarmRequest_ACTIVATE,

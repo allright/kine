@@ -228,7 +228,7 @@ var knownDifferences = map[string]difference{
 		failure: "version = 0 after write 1",
 	},
 	"TestK8sLeaseSharedByKeys": {
-		reason:  "kine does not keep leases: a key lives its time to live from its own write, so the keys of one lease go one by one",
+		reason:  "kine deletes the keys of an ended lease one after another: every delete is a revision of its own",
 		failure: "keys of one lease were deleted at revisions",
 	},
 }

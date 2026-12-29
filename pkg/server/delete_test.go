@@ -53,7 +53,7 @@ func TestDeleteRangeOvertakenByUpdate(t *testing.T) {
 	if _, err := mem.Create(ctx, "/a", []byte("old"), 0); err != nil {
 		t.Fatal(err)
 	}
-	kv := server.New(&overtakenBackend{Backend: mem, races: 2}, "memory", 0, "")
+	kv := server.New(&overtakenBackend{Backend: mem, races: 2}, nil, "memory", 0, "")
 
 	resp, err := kv.DeleteRange(ctx, &etcdserverpb.DeleteRangeRequest{Key: []byte("/a")})
 	if err != nil {
@@ -80,7 +80,7 @@ func TestDeleteRangeCancelled(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 
-	resp, err := server.New(backend, "memory", 0, "").DeleteRange(ctx, &etcdserverpb.DeleteRangeRequest{Key: []byte("/a")})
+	resp, err := server.New(backend, nil, "memory", 0, "").DeleteRange(ctx, &etcdserverpb.DeleteRangeRequest{Key: []byte("/a")})
 	if !errors.Is(err, context.Canceled) {
 		t.Errorf("response %v, error %v, want %v", resp, err, context.Canceled)
 	}
@@ -103,7 +103,7 @@ func TestDeleteRangeEndlessContention(t *testing.T) {
 	defer cancel()
 	backend := &overtakenBackend{Backend: mem, races: math.MaxInt}
 
-	resp, err := server.New(backend, "memory", 0, "").DeleteRange(ctx, &etcdserverpb.DeleteRangeRequest{Key: []byte("/a")})
+	resp, err := server.New(backend, nil, "memory", 0, "").DeleteRange(ctx, &etcdserverpb.DeleteRangeRequest{Key: []byte("/a")})
 	if status.Code(err) != codes.Unavailable {
 		t.Errorf("response %v, error %v, want code %s", resp, err, codes.Unavailable)
 	}
@@ -119,7 +119,7 @@ func TestDeleteRangeEmptyKeyNotLogged(t *testing.T) {
 	t.Cleanup(func() { logrus.StandardLogger().ReplaceHooks(logrus.LevelHooks{}) })
 
 	// no backend: a request that is let through panics
-	kv := server.New(nil, "", 0, "")
+	kv := server.New(nil, nil, "", 0, "")
 	for name, end := range map[string]string{"one key": "", "range": "/a0"} {
 		if _, err := kv.DeleteRange(t.Context(), &etcdserverpb.DeleteRangeRequest{RangeEnd: []byte(end)}); !errors.Is(err, rpctypes.ErrGRPCEmptyKey) {
 			t.Errorf("%s: error = %v, want %v", name, err, rpctypes.ErrGRPCEmptyKey)
@@ -133,7 +133,7 @@ func TestDeleteRangeEmptyKeyNotLogged(t *testing.T) {
 // Only a single key can be deleted: a range is refused as before.
 func TestDeleteRangeOfKeysRefused(t *testing.T) {
 	// no backend: a request that is let through panics
-	kv := server.New(nil, "", 0, "")
+	kv := server.New(nil, nil, "", 0, "")
 
 	_, err := kv.DeleteRange(t.Context(), &etcdserverpb.DeleteRangeRequest{Key: []byte("/a/"), RangeEnd: []byte("/a0")})
 	if want := status.Error(codes.Unimplemented, "delete is not implemented by kine"); !errors.Is(err, want) {

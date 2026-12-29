@@ -14,6 +14,7 @@ import (
 type KVServerBridge struct {
 	emulatedETCDVersion string
 	limited             *LimitedServer
+	lessor              Lessor
 
 	peerURLsMu sync.Mutex
 	peerURLs   []string // peer addresses given by MemberUpdate
@@ -26,12 +27,14 @@ type KVServerBridge struct {
 	etcdserverpb.UnsafeMaintenanceServer
 }
 
-func New(backend Backend, scheme string, notifyInterval time.Duration, emulatedETCDVersion string) *KVServerBridge {
+func New(backend Backend, lessor Lessor, scheme string, notifyInterval time.Duration, emulatedETCDVersion string) *KVServerBridge {
 	return &KVServerBridge{
 		emulatedETCDVersion: emulatedETCDVersion,
+		lessor:              lessor,
 		limited: &LimitedServer{
 			notifyInterval: notifyInterval,
 			backend:        backend,
+			lessor:         lessor,
 			scheme:         scheme,
 		},
 	}

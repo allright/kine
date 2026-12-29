@@ -8,8 +8,8 @@ import (
 	clientv3 "go.etcd.io/etcd/client/v3"
 )
 
-// A leased key is written after 1100 keys that sort before it, and the server
-// is restarted: the key still disappears when its lease ends. Only kine: it
+// A key under an old lease number is written after 1100 keys that sort before it, and the server
+// is restarted: the key still disappears after its time to live. Only kine: it
 // finds the leased keys again by listing all keys, which etcd does not do.
 func TestLeasedKeyExpiresAfterRestart(t *testing.T) {
 	t.Parallel()
@@ -28,11 +28,8 @@ func TestLeasedKeyExpiresAfterRestart(t *testing.T) {
 	for i := range otherKeys {
 		put(t, before, fmt.Sprintf("/a/%04d", i), "value")
 	}
-	lease, err := before.Grant(requestContext(t), ttl)
-	if err != nil {
-		t.Fatalf("grant: %v", err)
-	}
-	if _, err := before.Put(requestContext(t), key, "held", clientv3.WithLease(lease.ID)); err != nil {
+	// a lease number nobody granted: the time to live itself
+	if _, err := before.Put(requestContext(t), key, "held", clientv3.WithLease(ttl)); err != nil {
 		t.Fatalf("put %s: %v", key, err)
 	}
 	before.Close()

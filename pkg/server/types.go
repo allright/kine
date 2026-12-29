@@ -162,3 +162,33 @@ type ListResult struct {
 func unsupported(field string) error {
 	return status.New(codes.Unimplemented, field+" is not implemented by kine").Err()
 }
+
+var (
+	ErrLeaseNotFound    = rpctypes.ErrGRPCLeaseNotFound
+	ErrLeaseTTLTooLarge = rpctypes.ErrGRPCLeaseTTLTooLarge
+)
+
+// FirstLeaseID is the lowest number of a lease that is kept by a Lessor.
+// A lower number is a lease of the old kind: the time to live, in seconds,
+// of the one key written with it.
+const FirstLeaseID = 1 << 30
+
+// IsLegacyLease reports whether the lease number is of the old kind.
+func IsLegacyLease(id int64) bool {
+	return id < FirstLeaseID
+}
+
+// Lessor grants leases and keeps them.
+type Lessor interface {
+	// Grant returns the number of a new lease with the time to live, in seconds.
+	Grant(ctx context.Context, ttl int64) (id int64, err error)
+	// Renew starts the time to live of the lease anew and returns it;
+	// it returns 0 for a lease that does not exist.
+	Renew(ctx context.Context, id int64) (ttl int64, err error)
+	// Revoke ends the lease; it returns ErrLeaseNotFound for a lease that
+	// does not exist.
+	Revoke(ctx context.Context, id int64) error
+	// Exists tells whether the lease is there. An error means that it is
+	// not known, never that the lease is not there.
+	Exists(ctx context.Context, id int64) (bool, error)
+}

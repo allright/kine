@@ -1,0 +1,278 @@
+package lease
+
+import (
+	"container/heap"
+	"context"
+	"time"
+
+	"github.com/sirupsen/logrus"
+)
+
+// retryInterval is how long the lessor waits after an error of the storage
+// before it asks again.
+const retryInterval = time.Second
+
+// requestTimeout is how long the lessor waits for the answer of the storage
+// to one request. A storage that does not answer at all must not stop the
+// lessor: the request is given up and sent again.
+const requestTimeout = 10 * time.Second
+
+// withDeadline returns the context of one request to the storage.
+func withDeadline(ctx context.Context) (context.Context, context.CancelFunc) {
+	return context.WithTimeout(ctx, requestTimeout)
+}
+
+// The grace period is how much longer than its time to live a lessor leaves
+// a lease that another lessor has granted: the granter ends it first, the
+// others only when the granter does not. It is a tenth of the time to live
+// and not less than minGrace, and up to maxJitter on top.
+const (
+	graceShare = 10
+	minGrace   = 2 * time.Second
+	maxJitter  = time.Second
+)
+
+// lease is what the lessor remembers of a lease it has seen in the storage.
+type lease struct {
+	// ttl is the time to live, in seconds.
+	ttl int64
+	// revision is the revision of the record at the last renewal the lessor
+	// has seen. The lessor deletes the record only at this revision.
+	revision int64
+	// deadline is when the lessor tries to end the lease.
+	deadline time.Time
+}
+
+// due is a time at which a lease has to be looked at. A renewal leaves the
+// earlier entry of the lease in the queue: an entry counts only while its
+// time is the deadline of the lease.
+type due struct {
+	at time.Time
+	id int64
+}
+
+// dueQueue is a heap of entries, the earliest first.
+type dueQueue []due
+
+func (q dueQueue) Len() int           { return len(q) }
+func (q dueQueue) Less(i, j int) bool { return q[i].at.Before(q[j].at) }
+func (q dueQueue) Swap(i, j int)      { q[i], q[j] = q[j], q[i] }
+func (q *dueQueue) Push(entry any)    { *q = append(*q, entry.(due)) }
+func (q *dueQueue) Pop() any {
+	old := *q
+	last := len(old) - 1
+	entry := old[last]
+	*q = old[:last]
+	return entry
+}
+
+// expiring is a lease whose time is up, with the revision it is to be
+// deleted at; or a lease ended elsewhere whose keys are to be looked at.
+type expiring struct {
+	id       int64
+	revision int64
+	orphaned bool
+}
+
+// observe takes note of a write of the record of the lease, a grant or a
+// renewal, at the revision. The time to live starts anew from now: the
+// lessor counts from the moment it learns of a renewal itself, so a renewal
+// it learns of late only makes the lease live longer. A write it knows
+// already, or an older one, changes nothing.
+func (l *Lessor) observe(id, ttl, revision int64) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if known := l.leases[id]; known != nil && known.revision >= revision {
+		return
+	}
+	l.schedule(id, &lease{ttl: ttl, revision: revision}, l.lifetime(id, ttl))
+}
+
+// own takes note of a lease this lessor has just granted.
+func (l *Lessor) own(id, ttl, revision int64) {
+	l.mu.Lock()
+	l.granted[id] = struct{}{}
+	l.mu.Unlock()
+	// the event of the grant may have come first, and set the longer time
+	l.restart(id, ttl, revision)
+}
+
+// lifetime returns how long after a renewal the lessor ends the lease. The
+// caller holds the lock.
+func (l *Lessor) lifetime(id, ttl int64) time.Duration {
+	lifetime := time.Duration(ttl) * time.Second
+	if _, own := l.granted[id]; own {
+		return lifetime
+	}
+	return lifetime + max(lifetime/graceShare, minGrace) + l.jitter
+}
+
+// schedule remembers the lease and has it looked at after the wait. The
+// caller holds the lock.
+func (l *Lessor) schedule(id int64, known *lease, wait time.Duration) {
+	known.deadline = time.Now().Add(wait)
+	l.leases[id] = known
+	l.enqueue(due{at: known.deadline, id: id})
+}
+
+// forget drops the lease whose record was deleted at the revision, unless
+// the lessor has seen a later write of it.
+func (l *Lessor) forget(id, revision int64) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if known := l.leases[id]; known != nil && known.revision <= revision {
+		delete(l.leases, id)
+		delete(l.granted, id)
+	}
+}
+
+// runExpiry ends the leases whose time is up, until the context is done.
+func (l *Lessor) runExpiry(ctx context.Context) {
+	for {
+		expired, wait, queued := l.takeDue()
+		for _, e := range expired {
+			if e.orphaned {
+				l.confirmOrphans(ctx, e.id)
+				continue
+			}
+			l.end(ctx, e)
+		}
+		if len(expired) > 0 {
+			// ending them took time: look at the queue again
+			continue
+		}
+		var timer <-chan time.Time
+		if queued {
+			timer = time.After(wait)
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-l.wake:
+		case <-timer:
+		}
+	}
+}
+
+// takeDue takes the leases whose time is up out of the queue. With none of
+// them it returns how long to wait for the first one, when there is one.
+func (l *Lessor) takeDue() (expired []expiring, wait time.Duration, queued bool) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	now := time.Now()
+	for len(l.queue) > 0 {
+		next := l.queue[0]
+		entry, counts := l.dueEntry(next)
+		if !counts {
+			// the lease is gone or was renewed after this entry
+			heap.Pop(&l.queue)
+			continue
+		}
+		if next.at.After(now) {
+			return expired, next.at.Sub(now), true
+		}
+		heap.Pop(&l.queue)
+		delete(l.orphaned, next.id)
+		expired = append(expired, entry)
+	}
+	return expired, 0, false
+}
+
+// dueEntry tells what an entry of the queue stands for: a lease whose
+// deadline it is, or the keys of a lease ended elsewhere. An entry that
+// stands for neither does not count. The caller holds the lock.
+func (l *Lessor) dueEntry(entry due) (e expiring, counts bool) {
+	if known := l.leases[entry.id]; known != nil && known.deadline.Equal(entry.at) {
+		return expiring{id: entry.id, revision: known.revision}, true
+	}
+	if at, orphaned := l.orphaned[entry.id]; orphaned && at.Equal(entry.at) {
+		return expiring{id: entry.id, orphaned: true}, true
+	}
+	return expiring{}, false
+}
+
+// orphan has the keys of a lease, whose record was deleted by another kine,
+// looked at after the grace period: the kine that has ended the lease
+// deletes its keys first, the others only when it does not.
+func (l *Lessor) orphan(id int64) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if len(l.keys.byLease[id]) == 0 {
+		return
+	}
+	at := time.Now().Add(minGrace + l.jitter)
+	l.orphaned[id] = at
+	l.enqueue(due{at: at, id: id})
+}
+
+// enqueue puts the entry into the queue and tells the expiry. The caller
+// holds the lock.
+func (l *Lessor) enqueue(entry due) {
+	heap.Push(&l.queue, entry)
+	select {
+	case l.wake <- struct{}{}:
+	default:
+	}
+}
+
+// end deletes the record of the lease on the condition that it is still at
+// the revision the lessor has seen. A renewal the lessor has not seen, late
+// or lost on its way, has moved the record on: the delete does not go
+// through and the lease gets its whole time to live again. A delete refused
+// with the record still at that revision is tried again: nobody has renewed
+// the lease.
+func (l *Lessor) end(ctx context.Context, e expiring) {
+	request, cancel := withDeadline(ctx)
+	revision, record, ended, err := l.storage.Delete(request, recordKey(e.id), e.revision)
+	cancel()
+	if err != nil {
+		if ctx.Err() == nil {
+			logrus.Warnf("Lease %d was not ended, next try in %s: %v", e.id, retryInterval, err)
+		}
+		l.retry(e)
+		return
+	}
+	if ended || record == nil {
+		// no record: the lease was ended, maybe by a delete of this lessor
+		// whose answer was lost
+		l.forget(e.id, revision)
+		// right after the lease: its keys do not outlive it
+		l.deleteKeys(ctx, l.keysOf(e.id))
+		return
+	}
+	if record.ModRevision == e.revision {
+		// nobody has renewed the lease: the storage has not done the delete
+		logrus.Warnf("Lease %d was not ended though its record is at the revision %d the delete asked for, next try in %s", e.id, e.revision, retryInterval)
+		l.retry(e)
+		return
+	}
+	ttl, err := recordTTL(record)
+	if err != nil {
+		l.reportBroken(e.id, record.ModRevision, err)
+		l.forget(e.id, record.ModRevision)
+		return
+	}
+	l.restart(e.id, ttl, record.ModRevision)
+}
+
+// retry has the lease looked at again after the retry interval, unless a
+// renewal was seen meanwhile.
+func (l *Lessor) retry(e expiring) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if known := l.leases[e.id]; known != nil && known.revision == e.revision {
+		l.schedule(e.id, known, retryInterval)
+	}
+}
+
+// restart gives the lease, whose record was found at the revision instead
+// of deleted, its time to live from now. Other than observe it does so at a
+// revision the lessor knows already too: the lease is out of the queue.
+func (l *Lessor) restart(id, ttl, revision int64) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if known := l.leases[id]; known != nil && known.revision > revision {
+		return
+	}
+	l.schedule(id, &lease{ttl: ttl, revision: revision}, l.lifetime(id, ttl))
+}
