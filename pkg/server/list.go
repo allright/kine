@@ -6,7 +6,12 @@ import (
 
 	"github.com/sirupsen/logrus"
 	"go.etcd.io/etcd/api/v3/etcdserverpb"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 )
+
+// maxSortedKeys bounds the keys a sorted or filtered list reads into memory.
+const maxSortedKeys = 10000
 
 func (l *LimitedServer) list(ctx context.Context, r *etcdserverpb.RangeRequest) (*RangeResponse, error) {
 	if len(r.RangeEnd) == 0 {
@@ -81,10 +86,14 @@ func (l *LimitedServer) list(ctx context.Context, r *etcdserverpb.RangeRequest) 
 // listSorted answers a list sorted or filtered by create revision. The backend
 // can do neither, so the limit applies only after both.
 func (l *LimitedServer) listSorted(ctx context.Context, key, end string, revision int64, r *etcdserverpb.RangeRequest) (*RangeResponse, error) {
-	currentRev, kvs, err := l.backend.List(ctx, key, end, 0, revision, r.KeysOnly)
+	currentRev, kvs, err := l.backend.List(ctx, key, end, maxSortedKeys+1, revision, r.KeysOnly)
 	logrus.Tracef("LIST SORTED key=%s, end=%s, revision=%d, currentRev=%d count=%d, limit=%d, keysOnly=%v", key, end, revision, currentRev, len(kvs), r.Limit, r.KeysOnly)
 	if err != nil {
 		return nil, err
+	}
+
+	if len(kvs) > maxSortedKeys {
+		return nil, status.Errorf(codes.ResourceExhausted, "etcdserver: more than %d keys in a range sorted or filtered by create revision", maxSortedKeys)
 	}
 
 	// the count is that of the whole range, as in etcd
