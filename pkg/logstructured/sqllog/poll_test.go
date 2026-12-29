@@ -2,6 +2,7 @@ package sqllog
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"slices"
 	"strings"
@@ -13,6 +14,7 @@ import (
 
 	"github.com/k3s-io/kine/pkg/drivers"
 	"github.com/k3s-io/kine/pkg/logstructured/internal/fakedb"
+	"github.com/k3s-io/kine/pkg/query"
 	"github.com/k3s-io/kine/pkg/server"
 	"github.com/sirupsen/logrus"
 )
@@ -642,5 +644,57 @@ func TestCompactionStaysBelowGap(t *testing.T) {
 
 		db.Put(10)
 		wantSent(t, sentWithin(t, events, 5*time.Second), revisions(10, 31)...)
+	})
+}
+
+// queriesAfterStop counts the queries of the log made after its context was
+// cancelled and holds the second one back for good: a loop that goes on
+// querying would otherwise never let the test see it.
+type queriesAfterStop struct {
+	*fakedb.DB
+	count atomic.Int32
+}
+
+func (d *queriesAfterStop) QueryAfter(ctx context.Context, stmt *query.Stmt, rev int64) (*sql.Rows, error) {
+	if ctx.Err() == nil {
+		return d.DB.QueryAfter(ctx, stmt, rev)
+	}
+	if d.count.Add(1) > 1 {
+		select {}
+	}
+	return nil, ctx.Err()
+}
+
+// TestPollEndsWhenStoppedBetweenFullBatches: the log is stopped while the
+// poll reads it again at once, without waiting, after a full batch. The poll
+// loop ends without another query.
+func TestPollEndsWhenStoppedBetweenFullBatches(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		db := &queriesAfterStop{DB: fakedb.New(t)}
+		db.PutRange(1, 9)
+		ctx, cancel := context.WithCancel(t.Context())
+		wg := &sync.WaitGroup{}
+		s := New(db, wg, &drivers.Config{PollInterval: time.Second, PollBatchSize: 500})
+		s.ctx = ctx
+		events, err := s.startWatch()
+		if err != nil {
+			t.Fatal(err)
+		}
+		wantSent(t, sentWithin(t, events, 1500*time.Millisecond))
+
+		// The poll sees the gap at revision 10 in a full batch half a second
+		// from here and reads the log again at once; that query is under way
+		// when the log is stopped.
+		db.QueryDelay = time.Second
+		db.PutRange(11, 600)
+		time.Sleep(2 * time.Second)
+		cancel()
+		synctest.Wait()
+		if n := db.count.Load(); n != 0 {
+			t.Fatalf("the poll loop queried the log %d times after it was stopped, want 0", n)
+		}
+		for range events {
+		}
+		wg.Wait()
 	})
 }
