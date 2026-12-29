@@ -94,6 +94,7 @@ func countStops(t *testing.T) *atomic.Int32 {
 	return stops
 }
 
+// checkInterval is the compaction interval of the tests that compact.
 const checkInterval = 5 * time.Minute
 
 func wantSent(t *testing.T, got []int64, want ...int64) {
@@ -398,59 +399,72 @@ func revisions(first, last int64) []int64 {
 }
 
 // TestPollStopsWhenDatabaseRevisionWentBack: the highest revision of the
-// database is below the settled revision in two checks in a row. kine stops.
+// database is below the settled revision in two checks in a row, the second
+// made one poll interval after the first. kine stops, with or without
+// compaction on an interval.
 func TestPollStopsWhenDatabaseRevisionWentBack(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		stops := countStops(t)
-		db := fakedb.New(t)
-		db.PutRange(1, 20)
-		_, events := startPollWith(t, db, drivers.Config{CompactInterval: checkInterval})
-
-		// The poll has read the log up to revision 20 when the database is
-		// restored from a copy that ends at revision 15.
-		sentWithin(t, events, 10*time.Second)
-		db.Remove(16, 17, 18, 19, 20)
-		sentWithin(t, events, checkInterval-10*time.Second)
-		if n := stops.Load(); n != 0 {
-			t.Fatalf("kine stopped %d times after one check, want none before the second", n)
-		}
-		sentWithin(t, events, checkInterval)
-		if n := stops.Load(); n != 1 {
-			t.Fatalf("kine stopped %d times after two checks behind the settled revision, want 1", n)
-		}
-	})
-}
-
-// TestNoStopWhenPollAdvancesDuringCheck: the poll moves on between the read
-// of its own revision and the answer of the database; one check says the database
-// is behind, the next does not. kine does not stop.
-func TestNoStopWhenPollAdvancesDuringCheck(t *testing.T) {
-	for name, answer := range map[string]func(db *fakedb.DB, check int, highest int64) int64{
-		"the poll moves on while the database answers": func(db *fakedb.DB, _ int, highest int64) int64 {
-			db.Put(highest + 1)
-			time.Sleep(3 * time.Second)
-			return highest
-		},
-		"one lagging answer between two good ones": func(_ *fakedb.DB, check int, highest int64) int64 {
-			if check%2 == 1 {
-				return highest - 5
-			}
-			return highest
-		},
-		"the last rows were compacted": func(db *fakedb.DB, _ int, highest int64) int64 {
-			if highest == 20 {
-				db.CompactTo(20, 16, 17, 18, 19, 20)
-				return 15
-			}
-			return highest
-		},
+	for name, cfg := range map[string]drivers.Config{
+		"compaction off": {},
+		"compaction on":  {CompactInterval: checkInterval},
 	} {
 		t.Run(name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				stops := countStops(t)
 				db := fakedb.New(t)
 				db.PutRange(1, 20)
-				_, events := startPollWith(t, db, drivers.Config{CompactInterval: checkInterval})
+				_, events := startPollWith(t, db, cfg)
+
+				// The poll has read the log up to revision 20 when the database is
+				// restored from a copy that ends at revision 15. The checks are made
+				// every 5 seconds: the next one is 5 seconds from here.
+				sentWithin(t, events, 10*time.Second)
+				db.Remove(16, 17, 18, 19, 20)
+				sentWithin(t, events, 5500*time.Millisecond)
+				if n := stops.Load(); n != 0 {
+					t.Fatalf("kine stopped %d times after one check, want none before the second", n)
+				}
+				sentWithin(t, events, time.Second)
+				if n := stops.Load(); n != 1 {
+					t.Fatalf("kine stopped %d times after two checks behind the settled revision, want 1", n)
+				}
+			})
+		})
+	}
+}
+
+// TestNoStopWhenPollAdvancesDuringCheck: the poll moves on between the read
+// of its own revision and the answer of the database; one check says the database
+// is behind, the next does not. kine does not stop.
+func TestNoStopWhenPollAdvancesDuringCheck(t *testing.T) {
+	for name, tc := range map[string]struct {
+		answer func(db *fakedb.DB, check int, highest int64) int64
+		checks int
+	}{
+		"the poll moves on while the database answers": {checks: 4, answer: func(db *fakedb.DB, _ int, highest int64) int64 {
+			db.Put(highest + 1)
+			time.Sleep(3 * time.Second)
+			return highest
+		}},
+		// Each of the four lagging answers is followed by a second check.
+		"one lagging answer between two good ones": {checks: 8, answer: func(_ *fakedb.DB, check int, highest int64) int64 {
+			if check%2 == 1 {
+				return highest - 5
+			}
+			return highest
+		}},
+		"the last rows were compacted": {checks: 4, answer: func(db *fakedb.DB, _ int, highest int64) int64 {
+			if highest == 20 {
+				db.CompactTo(20, 16, 17, 18, 19, 20)
+			}
+			return 15
+		}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				stops := countStops(t)
+				db := fakedb.New(t)
+				db.PutRange(1, 20)
+				_, events := startPoll(t, db)
 				// Nothing may hold the poll back: its events are read as they come.
 				go func() {
 					for range events {
@@ -461,12 +475,13 @@ func TestNoStopWhenPollAdvancesDuringCheck(t *testing.T) {
 				checks := 0
 				db.AnswerCurrentRevision(func(highest int64) int64 {
 					checks++
-					return answer(db, checks, highest)
+					return tc.answer(db, checks, highest)
 				})
-				time.Sleep(4 * checkInterval)
+				// Four checks, 5 seconds apart.
+				time.Sleep(22 * time.Second)
 				synctest.Wait()
-				if checks != 4 {
-					t.Fatalf("the database was asked for its revision %d times, want 4", checks)
+				if checks != tc.checks {
+					t.Fatalf("the database was asked for its revision %d times, want %d", checks, tc.checks)
 				}
 				if n := stops.Load(); n != 0 {
 					t.Errorf("kine stopped %d times, want none: the database did not go back", n)
