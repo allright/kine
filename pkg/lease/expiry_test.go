@@ -3,6 +3,7 @@ package lease
 import (
 	"context"
 	"fmt"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -251,6 +252,68 @@ func TestRefusedDeleteAtSameRevisionIsRetried(t *testing.T) {
 		sleepUntil(t, start, 11*time.Second+time.Millisecond)
 		if stored(ctx, t, inner, id) != nil {
 			t.Error("the lease is still there at 11 s: the delete was not tried again a second after the refusal")
+		}
+	})
+}
+
+// silent is a storage that for a while does not answer at all, the way a
+// database behind a dead connection does: a request sent then returns only
+// when its context is done, also after the storage answers again.
+type silent struct {
+	server.Backend
+	mute atomic.Bool
+}
+
+// hung tells whether the request gets no answer, after it has waited for the
+// end of the context of such a request.
+func (s *silent) hung(ctx context.Context) (bool, error) {
+	if !s.mute.Load() {
+		return false, nil
+	}
+	<-ctx.Done()
+	return true, ctx.Err()
+}
+
+func (s *silent) Delete(ctx context.Context, key string, revision int64) (int64, *server.KeyValue, bool, error) {
+	if hung, err := s.hung(ctx); hung {
+		return 0, nil, false, err
+	}
+	return s.Backend.Delete(ctx, key, revision)
+}
+
+func (s *silent) List(ctx context.Context, key, end string, limit, revision int64, keysOnly bool) (int64, []*server.KeyValue, error) {
+	if hung, err := s.hung(ctx); hung {
+		return 0, nil, err
+	}
+	return s.Backend.List(ctx, key, end, limit, revision, keysOnly)
+}
+
+// The storage does not answer the delete of a lease whose time is up. The
+// lessor gives the request up after 10 seconds and sends it again a second
+// later: once the storage answers, the lease is ended. A request without a
+// deadline would wait for ever and no lease of this kine would end any more.
+func TestExpiryGivesUpSilentStorage(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx := t.Context()
+		inner := newStorage(t)
+		storage := &silent{Backend: inner}
+		lessor := New(unwatched{storage})
+		go lessor.Run(ctx)
+		start := time.Now()
+		id := grant(ctx, t, lessor, 10)
+
+		// the deletes sent at 10 s and at 21 s get no answer
+		sleepUntil(t, start, 5*time.Second)
+		storage.mute.Store(true)
+		sleepUntil(t, start, 25*time.Second)
+		storage.mute.Store(false)
+		sleepUntil(t, start, 32*time.Second-time.Millisecond)
+		if stored(ctx, t, inner, id) == nil {
+			t.Fatal("the lease is gone before 32 s: the delete sent at 21 s is given up at 31 s and sent again at 32 s")
+		}
+		sleepUntil(t, start, 32*time.Second+time.Millisecond)
+		if stored(ctx, t, inner, id) != nil {
+			t.Error("the lease is still there after 32 s: the lessor waits for the answer the storage never gave")
 		}
 	})
 }
