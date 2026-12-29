@@ -1,9 +1,69 @@
 package lease
 
-import "testing"
+import (
+	"context"
+	"fmt"
+	"math"
+	"sync"
+	"testing"
+
+	"github.com/k3s-io/kine/pkg/drivers"
+	"github.com/k3s-io/kine/pkg/drivers/memory"
+	"github.com/k3s-io/kine/pkg/server"
+)
 
 // The tests of this package run on pkg/drivers/memory, time is the virtual
 // time of testing/synctest.
+
+// newStorage returns a started in-memory storage.
+func newStorage(t *testing.T) server.Backend {
+	t.Helper()
+	_, storage, err := memory.New(t.Context(), &sync.WaitGroup{}, &drivers.Config{DisableHealthKey: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := storage.Start(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	return storage
+}
+
+// stored returns the record of the lease, nil when there is none.
+func stored(ctx context.Context, t *testing.T, storage server.Backend, id int64) *server.KeyValue {
+	t.Helper()
+	_, kv, err := storage.Get(ctx, fmt.Sprintf("/kine/leases/%d", id), 0, false)
+	if err != nil {
+		t.Fatalf("reading the record of the lease %d: %v", id, err)
+	}
+	return kv
+}
+
+// A granted lease has a number from 1<<30 that fits the 32 bit lease column,
+// and a record /kine/leases/<number> with the time to live as its value. The
+// record itself is under no lease: the key expiry of an older kine would
+// take it for a key to delete.
+func TestGrantStoresRecord(t *testing.T) {
+	ctx := t.Context()
+	storage := newStorage(t)
+
+	id, err := New(storage).Grant(ctx, 60)
+	if err != nil {
+		t.Fatalf("grant: %v", err)
+	}
+	if id < server.FirstLeaseID || id > math.MaxInt32 {
+		t.Errorf("lease number %d, want one from %d to %d", id, server.FirstLeaseID, math.MaxInt32)
+	}
+	if server.IsLegacyLease(id) {
+		t.Errorf("lease number %d is taken for a number of the old kind", id)
+	}
+	record := stored(ctx, t, storage, id)
+	if record == nil {
+		t.Fatalf("no record of the lease %d", id)
+	}
+	if string(record.Value) != "60" || record.Lease != 0 {
+		t.Errorf("record has the value %q under the lease %d, want %q under no lease", record.Value, record.Lease, "60")
+	}
+}
 
 // The number of a new lease is taken: the next one is tried. After 10 taken
 // numbers in a row the grant fails.
