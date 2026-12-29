@@ -848,3 +848,18 @@ func TestQueryErrorWaitsForNextPoll(t *testing.T) {
 		}
 	})
 }
+
+// TestBrokenReadIsNotTakenForWholeLog: the connection is lost after 5 of the
+// 20 rows of a read of the log. The read fails; its 5 rows are not handed out
+// as all there is.
+func TestBrokenReadIsNotTakenForWholeLog(t *testing.T) {
+	db := fakedb.New(t)
+	db.PutRange(1, 20)
+	s := New(db, &sync.WaitGroup{}, &drivers.Config{})
+	db.BrokenAfter = 5
+
+	batch, err := s.After(t.Context(), "", "", 0, 0)
+	if !errors.Is(err, fakedb.ErrBroken) {
+		t.Errorf("the read of a log cut after 5 rows returned %d events and the error %v, want %v", len(batch.Events), err, fakedb.ErrBroken)
+	}
+}

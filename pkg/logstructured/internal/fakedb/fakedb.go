@@ -25,6 +25,9 @@ const fillPrefix = "gap-"
 // drivers that report it as an error.
 var ErrTaken = errors.New("duplicate key")
 
+// ErrBroken is the error of a read cut short by BrokenAfter.
+var ErrBroken = errors.New("connection lost")
+
 // DB is a kine table. Methods of server.Dialect that the poll loop and the
 // watch do not call are left to the embedded nil interface.
 type DB struct {
@@ -39,6 +42,9 @@ type DB struct {
 	// FailFunc is asked before CurrentRevision and GetCompactRevision answer;
 	// an error it returns for the name of the method is their answer.
 	FailFunc func(method string) error
+	// BrokenAfter, when above zero, ends every read of the log after that
+	// many rows with ErrBroken, as a connection lost on the way would.
+	BrokenAfter int
 
 	mu      sync.Mutex
 	rows    map[int64]string
@@ -309,7 +315,7 @@ func (c conn) QueryContext(ctx context.Context, name string, args []driver.Named
 	if !ok {
 		return nil, errors.New("revision is not an integer")
 	}
-	result := &rows{values: c.d.snapshot(after)}
+	result := &rows{values: c.d.snapshot(after), brokenAfter: c.d.BrokenAfter}
 	if c.d.QueryDelay > 0 {
 		select {
 		case <-time.After(c.d.QueryDelay):
@@ -321,14 +327,18 @@ func (c conn) QueryContext(ctx context.Context, name string, args []driver.Named
 }
 
 type rows struct {
-	values [][]driver.Value
-	next   int
+	values      [][]driver.Value
+	next        int
+	brokenAfter int
 }
 
 func (r *rows) Columns() []string { return make([]string, 11) }
 func (r *rows) Close() error      { return nil }
 
 func (r *rows) Next(dest []driver.Value) error {
+	if r.brokenAfter > 0 && r.next >= r.brokenAfter {
+		return ErrBroken
+	}
 	if r.next >= len(r.values) {
 		return io.EOF
 	}
