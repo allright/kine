@@ -8,6 +8,7 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/google/go-cmp/cmp"
 	"github.com/k3s-io/kine/pkg/server"
 )
 
@@ -448,5 +449,46 @@ func TestKeysGoWhenReconcileDropsLease(t *testing.T) {
 		wantKeys(ctx, t, inner, true, "before the reconcile", first, second)
 		sleepUntil(t, start, reconcileInterval+time.Millisecond)
 		wantKeys(ctx, t, inner, false, "after the reconcile", first, second)
+	})
+}
+
+// deleteLog is a storage that writes down the keys it is asked to delete.
+type deleteLog struct {
+	server.Backend
+	deleted []string
+}
+
+func (s *deleteLog) Delete(ctx context.Context, key string, revision int64) (int64, *server.KeyValue, bool, error) {
+	s.deleted = append(s.deleted, key)
+	return s.Backend.Delete(ctx, key, revision)
+}
+
+// A revoke deletes the keys of the lease first and its record last: who
+// sees the lease gone does not find a key of it any more. The keys of
+// another lease stay.
+func TestRevokeDeletesKeysThenRecord(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx := t.Context()
+		storage := &deleteLog{Backend: newStorage(t)}
+		lessor := New(storage)
+		go lessor.Run(ctx)
+		synctest.Wait()
+
+		id, other := grant(ctx, t, lessor, 30), grant(ctx, t, lessor, 30)
+		const first, second, foreign = "/locks/a", "/locks/b", "/locks/other"
+		putUnder(ctx, t, storage, second, id)
+		putUnder(ctx, t, storage, first, id)
+		putUnder(ctx, t, storage, foreign, other)
+		synctest.Wait()
+		if err := lessor.Revoke(ctx, id); err != nil {
+			t.Fatalf("revoke: %v", err)
+		}
+
+		want := []string{first, second, recordKey(id)}
+		if diff := cmp.Diff(want, storage.deleted); diff != "" {
+			t.Errorf("deletes of the revoke (-want +got):\n%s", diff)
+		}
+		wantKeys(ctx, t, storage, false, "after the revoke", first, second, recordKey(id))
+		wantKeys(ctx, t, storage, true, "after the revoke of another lease", foreign, recordKey(other))
 	})
 }
