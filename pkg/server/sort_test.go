@@ -1,6 +1,7 @@
 package server
 
 import (
+	"errors"
 	"slices"
 	"testing"
 
@@ -53,7 +54,36 @@ func TestSortKVs(t *testing.T) {
 // Sorting by key, version, mod revision or value, and filtering by mod
 // revision or by the least create revision, are refused as before.
 func TestRangeUnsupportedSortStillRejected(t *testing.T) {
-	t.Skip("TODO: other sort targets and filters stay unsupported")
+	const (
+		none    = etcdserverpb.RangeRequest_NONE
+		ascend  = etcdserverpb.RangeRequest_ASCEND
+		descend = etcdserverpb.RangeRequest_DESCEND
+	)
+	tests := []struct {
+		name    string
+		request *etcdserverpb.RangeRequest
+		field   string
+	}{
+		{"by key, descending", &etcdserverpb.RangeRequest{SortTarget: etcdserverpb.RangeRequest_KEY, SortOrder: descend}, "sortOrder"},
+		{"by version", &etcdserverpb.RangeRequest{SortTarget: etcdserverpb.RangeRequest_VERSION, SortOrder: ascend}, "sortOrder"},
+		{"by mod revision", &etcdserverpb.RangeRequest{SortTarget: etcdserverpb.RangeRequest_MOD, SortOrder: descend}, "sortOrder"},
+		{"by value", &etcdserverpb.RangeRequest{SortTarget: etcdserverpb.RangeRequest_VALUE, SortOrder: ascend}, "sortOrder"},
+		{"by mod revision, no order", &etcdserverpb.RangeRequest{SortTarget: etcdserverpb.RangeRequest_MOD, SortOrder: none}, "sortTarget"},
+		{"greatest mod revision", &etcdserverpb.RangeRequest{MaxModRevision: 5}, "maxModRevision"},
+		{"least mod revision", &etcdserverpb.RangeRequest{MinModRevision: 5}, "minModRevision"},
+		{"least create revision", &etcdserverpb.RangeRequest{MinCreateRevision: 5}, "minCreateRevision"},
+		{"serializable", &etcdserverpb.RangeRequest{Serializable: true}, "serializable"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			tt.request.Key, tt.request.RangeEnd = []byte("/a/"), []byte("/a0")
+			// no backend: a request that is let through panics
+			_, err := New(nil, "", 0, "").Range(t.Context(), tt.request)
+			if want := unsupported(tt.field); !errors.Is(err, want) {
+				t.Errorf("error = %v, want %v", err, want)
+			}
+		})
+	}
 }
 
 // A sorted range over more than 10000 keys is refused with
