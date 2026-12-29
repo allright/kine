@@ -221,3 +221,30 @@ func TestOrphanCheckReadFailureKeepsKey(t *testing.T) {
 		}
 	})
 }
+
+// A key is in the storage under the number of a lease that is not there
+// when the lessor starts: the lessor deletes it. A key under a lease that
+// is there, and a key under no lease, stay.
+func TestOrphansRemovedAtStart(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx := t.Context()
+		storage := newStorage(t)
+		live := grant(ctx, t, New(storage), 10)
+		const orphan, held, free = "/locks/orphan", "/locks/held", "/config/free"
+		putUnder(ctx, t, storage, orphan, server.FirstLeaseID+7)
+		putUnder(ctx, t, storage, held, live)
+		putUnder(ctx, t, storage, free, 0)
+
+		go New(storage).Run(ctx)
+		synctest.Wait()
+		if kv := keyStored(ctx, t, storage, orphan); kv != nil {
+			t.Errorf("key of no lease is still there after the start: %v", kv)
+		}
+		if keyStored(ctx, t, storage, held) == nil {
+			t.Error("key of a live lease is gone after the start")
+		}
+		if keyStored(ctx, t, storage, free) == nil {
+			t.Error("key under no lease is gone after the start")
+		}
+	})
+}
