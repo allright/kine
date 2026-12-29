@@ -637,6 +637,11 @@ type pollPosition struct {
 	skip int64
 	// passEnd is the revision that was current when the loop started.
 	passEnd int64
+	// passStart and started are where and when the loop started; passed is
+	// set once it has got to passEnd.
+	passStart int64
+	started   time.Time
+	passed    bool
 }
 
 // poll reads the log after pollStart and sends its events in the order of
@@ -646,7 +651,7 @@ func (s *SQLLog) poll(result chan server.EventBatch, pollStart, passEnd int64) {
 	var (
 		stmt        *query.Stmt
 		waitForMore = true
-		pos         = pollPosition{revision: pollStart, passEnd: passEnd}
+		pos         = pollPosition{revision: pollStart, passEnd: passEnd, passStart: pollStart, started: time.Now()}
 		wait        = time.NewTicker(s.pollInterval)
 	)
 
@@ -662,6 +667,7 @@ func (s *SQLLog) poll(result chan server.EventBatch, pollStart, passEnd int64) {
 	}()
 
 	logrus.Tracef("POLL START interval=%s", s.pollInterval)
+	s.settle(&pos)
 	for {
 		if waitForMore {
 			select {
@@ -732,7 +738,7 @@ func (s *SQLLog) poll(result chan server.EventBatch, pollStart, passEnd int64) {
 			s.advanceCurrentRev(pos.revision)
 			// Settle the revision before its events are sent: a watch that reads it
 			// after subscribing gets everything above it from the stream.
-			s.settled.advance(pos.revision, pos.revision >= passEnd)
+			s.settle(&pos)
 			live := server.EventBatch{CurrentRev: pos.revision, Events: sequential}.After(passEnd)
 			if len(live.Events) > 0 {
 				result <- live
@@ -819,7 +825,18 @@ func (s *SQLLog) passCompacted(pos *pollPosition) {
 		return
 	}
 	pos.revision = min(compact, pos.passEnd)
-	s.settled.advance(pos.revision, pos.revision >= pos.passEnd)
+	s.settle(pos)
+}
+
+// settle raises the settled revision to the position of the loop. The first
+// time the position is at passEnd or past it, the initial pass is over.
+func (s *SQLLog) settle(pos *pollPosition) {
+	ready := pos.revision >= pos.passEnd
+	s.settled.advance(pos.revision, ready)
+	if ready && !pos.passed {
+		pos.passed = true
+		logrus.Infof("POLL read the log from revision %d to %d in %s before sending events", pos.passStart, pos.revision, time.Since(pos.started).Round(time.Millisecond))
+	}
 }
 
 // fill asks the dialect for a fill row at a missing revision, for no longer than fillTimeout.
