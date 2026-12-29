@@ -1,0 +1,114 @@
+package lease
+
+import (
+	"context"
+	"errors"
+
+	"github.com/k3s-io/kine/pkg/server"
+	"github.com/sirupsen/logrus"
+)
+
+// listPageSize is how many records of leases are read from the storage in
+// one request.
+const listPageSize = 1000
+
+// errWatchClosed is why the lessor reads the leases again after the storage
+// has closed the watch.
+var errWatchClosed = errors.New("the watch of the storage was closed")
+
+// runFeed keeps what the lessor knows of the leases the same as what is in
+// the storage, until the context is done.
+func (l *Lessor) runFeed(ctx context.Context) {
+	if err := l.follow(ctx); err != nil && ctx.Err() == nil {
+		logrus.Errorf("Lease feed stopped: %v", err)
+	}
+}
+
+// follow reads the leases of the storage and then the events of it, until
+// the events end.
+func (l *Lessor) follow(ctx context.Context) error {
+	revision, err := l.readAll(ctx)
+	if err != nil {
+		return err
+	}
+
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	watch := l.storage.Watch(ctx, revision+1)
+	if watch.CompactRevision != 0 {
+		return server.ErrCompacted
+	}
+	for {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case err := <-watch.Errorc:
+			return err
+		case batch, ok := <-watch.Eventc:
+			if !ok {
+				return errWatchClosed
+			}
+			for _, event := range batch.Events {
+				l.apply(event)
+			}
+		}
+	}
+}
+
+// readAll takes note of every lease in the storage and returns the revision
+// they were read at.
+func (l *Lessor) readAll(ctx context.Context) (int64, error) {
+	revision, records, err := l.list(ctx)
+	if err != nil {
+		return 0, err
+	}
+	for _, record := range records {
+		l.note(record)
+	}
+	return revision, nil
+}
+
+// list returns the records of all leases at one revision, and the revision.
+// It asks for them page by page: a storage is free to return less than all
+// keys of a range.
+func (l *Lessor) list(ctx context.Context) (int64, []*server.KeyValue, error) {
+	revision, page, err := l.storage.List(ctx, recordPrefix, recordEnd, listPageSize, 0, false)
+	records := page
+	for err == nil && len(page) >= listPageSize {
+		after := page[len(page)-1].Key + "\x00"
+		_, page, err = l.storage.List(ctx, after, recordEnd, listPageSize, revision, false)
+		records = append(records, page...)
+	}
+	return revision, records, err
+}
+
+// apply takes note of an event of the storage; the events of other keys
+// than the records of leases are not for the lessor.
+func (l *Lessor) apply(event *server.Event) {
+	if event.KV == nil {
+		return
+	}
+	id, ok := recordID(event.KV.Key)
+	if !ok {
+		return
+	}
+	if event.Delete {
+		l.forget(id, event.KV.ModRevision)
+		return
+	}
+	l.note(event.KV)
+}
+
+// note takes note of a record of a lease as it is in the storage.
+func (l *Lessor) note(record *server.KeyValue) {
+	id, ok := recordID(record.Key)
+	if !ok {
+		return
+	}
+	ttl, err := recordTTL(record)
+	if err != nil {
+		logrus.Errorf("Lease %d is not kept: %v", id, err)
+		return
+	}
+	l.observe(id, ttl, record.ModRevision)
+}

@@ -3,6 +3,7 @@ package lease
 import (
 	"fmt"
 	"strconv"
+	"strings"
 
 	"github.com/k3s-io/kine/pkg/server"
 )
@@ -10,6 +11,20 @@ import (
 // recordPrefix is where the records of the leases are stored: a lease
 // exists while its record does.
 const recordPrefix = "/kine/leases/"
+
+// recordEnd is the first key after the records of the leases.
+const recordEnd = "/kine/leases0"
+
+// recordID returns the number of the lease the key is the record of; a key
+// of something else is not ok.
+func recordID(key string) (id int64, ok bool) {
+	number, found := strings.CutPrefix(key, recordPrefix)
+	if !found {
+		return 0, false
+	}
+	id, err := strconv.ParseInt(number, 10, 64)
+	return id, err == nil && !server.IsLegacyLease(id)
+}
 
 // recordKey returns the key of the record of the lease.
 func recordKey(id int64) string {

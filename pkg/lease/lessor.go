@@ -5,7 +5,9 @@ package lease
 import (
 	"context"
 	"errors"
+	"math/rand/v2"
 	"sync"
+	"time"
 
 	"github.com/k3s-io/kine/pkg/server"
 	"google.golang.org/grpc/codes"
@@ -53,10 +55,15 @@ type Lessor struct {
 	mu sync.Mutex
 	// leases are the leases the lessor has seen in the storage, by number.
 	leases map[int64]*lease
+	// granted are the leases granted by this lessor: it ends them first.
+	granted map[int64]struct{}
 	// queue holds the times at which the leases are to be looked at.
 	queue dueQueue
 	// wake tells the expiry that the queue has a new entry.
 	wake chan struct{}
+	// jitter is the part of the grace period drawn at the start, so that
+	// the other lessors do not all try at one moment.
+	jitter time.Duration
 }
 
 // New returns a Lessor that keeps its leases in the storage. It ends no
@@ -66,13 +73,19 @@ func New(storage server.Backend) *Lessor {
 		storage: storage,
 		newID:   randomID,
 		leases:  map[int64]*lease{},
+		granted: map[int64]struct{}{},
+		jitter:  rand.N(maxJitter),
 		wake:    make(chan struct{}, 1),
 	}
 }
 
-// Run ends the leases that are not renewed, until the context is done.
+// Run follows the leases of the storage and ends the ones that are not
+// renewed, until the context is done.
 func (l *Lessor) Run(ctx context.Context) {
-	l.runExpiry(ctx)
+	var expiry sync.WaitGroup
+	expiry.Go(func() { l.runExpiry(ctx) })
+	l.runFeed(ctx)
+	expiry.Wait()
 }
 
 func (l *Lessor) Grant(ctx context.Context, ttl int64) (int64, error) {
@@ -90,7 +103,7 @@ func (l *Lessor) Grant(ctx context.Context, ttl int64) (int64, error) {
 			return 0, err
 		}
 		// not left to the watch: the time to live counts from the grant
-		l.observe(id, ttl, revision)
+		l.own(id, ttl, revision)
 		return id, nil
 	}
 	return 0, errNoFreeID

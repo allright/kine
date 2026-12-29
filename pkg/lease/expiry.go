@@ -12,6 +12,16 @@ import (
 // before it asks again.
 const retryInterval = time.Second
 
+// The grace period is how much longer than its time to live a lessor leaves
+// a lease that another lessor has granted: the granter ends it first, the
+// others only when the granter does not. It is a tenth of the time to live
+// and not less than minGrace, and up to maxJitter on top.
+const (
+	graceShare = 10
+	minGrace   = 2 * time.Second
+	maxJitter  = time.Second
+)
+
 // lease is what the lessor remembers of a lease it has seen in the storage.
 type lease struct {
 	// ttl is the time to live, in seconds.
@@ -64,7 +74,26 @@ func (l *Lessor) observe(id, ttl, revision int64) {
 	if known := l.leases[id]; known != nil && known.revision >= revision {
 		return
 	}
-	l.schedule(id, &lease{ttl: ttl, revision: revision}, time.Duration(ttl)*time.Second)
+	l.schedule(id, &lease{ttl: ttl, revision: revision}, l.lifetime(id, ttl))
+}
+
+// own takes note of a lease this lessor has just granted.
+func (l *Lessor) own(id, ttl, revision int64) {
+	l.mu.Lock()
+	l.granted[id] = struct{}{}
+	l.mu.Unlock()
+	// the event of the grant may have come first, and set the longer time
+	l.restart(id, ttl, revision)
+}
+
+// lifetime returns how long after a renewal the lessor ends the lease. The
+// caller holds the lock.
+func (l *Lessor) lifetime(id, ttl int64) time.Duration {
+	lifetime := time.Duration(ttl) * time.Second
+	if _, own := l.granted[id]; own {
+		return lifetime
+	}
+	return lifetime + max(lifetime/graceShare, minGrace) + l.jitter
 }
 
 // schedule remembers the lease and has it looked at after the wait. The
@@ -86,6 +115,7 @@ func (l *Lessor) forget(id, revision int64) {
 	defer l.mu.Unlock()
 	if known := l.leases[id]; known != nil && known.revision <= revision {
 		delete(l.leases, id)
+		delete(l.granted, id)
 	}
 }
 
@@ -181,5 +211,5 @@ func (l *Lessor) restart(id, ttl, revision int64) {
 	if known := l.leases[id]; known != nil && known.revision > revision {
 		return
 	}
-	l.schedule(id, &lease{ttl: ttl, revision: revision}, time.Duration(ttl)*time.Second)
+	l.schedule(id, &lease{ttl: ttl, revision: revision}, l.lifetime(id, ttl))
 }
