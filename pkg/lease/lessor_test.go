@@ -556,3 +556,25 @@ func TestGrantRefusedAboveLimit(t *testing.T) {
 		}
 	})
 }
+
+// A lease revoked through this lessor gives its place under the limit of
+// live leases back at once, not when the event of the revoke comes.
+func TestRevokeFreesPlaceAtOnce(t *testing.T) {
+	ctx := t.Context()
+	lessor := New(newStorage(t))
+	lessor.limit = 1
+	id, err := lessor.Grant(ctx, 60)
+	if err != nil {
+		t.Fatalf("grant: %v", err)
+	}
+	if _, err := lessor.Grant(ctx, 60); status.Code(err) != codes.ResourceExhausted {
+		t.Fatalf("grant at the limit: error %v, want the code ResourceExhausted", err)
+	}
+
+	if err := lessor.Revoke(ctx, id); err != nil {
+		t.Fatalf("revoke: %v", err)
+	}
+	if _, err := lessor.Grant(ctx, 60); err != nil {
+		t.Errorf("grant after the revoke of the only lease: %v", err)
+	}
+}
