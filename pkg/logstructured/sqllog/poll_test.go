@@ -749,15 +749,17 @@ func TestInitialPassIsLoggedOnce(t *testing.T) {
 		db.QueryDelay = time.Second
 		_, events := startPoll(t, db)
 
-		// Poll after a second, three queries of a second each: the rows up to
-		// the gap at 20, the gap again and its fill, the rest.
-		wantSent(t, sentWithin(t, events, 3900*time.Millisecond))
+		// The first poll interval prepares the query; then three queries of a
+		// second each: the rows up to the gap at 20, the gap again and its
+		// fill, the rest. The pass ends 5 seconds after the start.
+		wantSent(t, sentWithin(t, events, 4900*time.Millisecond))
 		if got := infos(); len(got) != 0 {
 			t.Fatalf("logged before the pass ended: %q", got)
 		}
+		wantSent(t, sentWithin(t, events, time.Second))
 		db.Put(41)
 		wantSent(t, sentWithin(t, events, 10*time.Second), 41)
-		want := []string{"POLL read the log from revision 5 to 40 in 4s before sending events"}
+		want := []string{"POLL read the log from revision 5 to 40 in 5s before sending events"}
 		if got := infos(); !slices.Equal(got, want) {
 			t.Errorf("logged %q, want %q", got, want)
 		}
