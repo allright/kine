@@ -280,6 +280,9 @@ func TestTxnRetriesWhenKeyChangesUnderneath(t *testing.T) {
 			if resp.Succeeded != tc.wantSucceeded || len(resp.Responses) != map[bool]int{true: 1, false: 0}[tc.wantSucceeded] {
 				t.Errorf("succeeded %v with answers %v, want succeeded %v", resp.Succeeded, resp.Responses, tc.wantSucceeded)
 			}
+			if del := resp.Responses; backend.deletes > 0 && tc.wantSucceeded && del[0].GetResponseDeleteRange().GetDeleted() != 1 {
+				t.Errorf("the answer of the delete is %v, want one key deleted", del[0])
+			}
 			if writes := backend.updates + backend.deletes; writes != tc.wantWrites {
 				t.Errorf("%d writes were tried, want %d", writes, tc.wantWrites)
 			}
@@ -459,6 +462,19 @@ func TestCreateWaitsForSettledRevision(t *testing.T) {
 	wantWaited("the proclaim and the resign")
 }
 
+// mortalBackend refuses a delete on a context that has ended, as a
+// database does.
+type mortalBackend struct {
+	server.Backend
+}
+
+func (b *mortalBackend) Delete(ctx context.Context, key string, revision int64) (int64, *server.KeyValue, bool, error) {
+	if err := ctx.Err(); err != nil {
+		return 0, nil, false, err
+	}
+	return b.Backend.Delete(ctx, key, revision)
+}
+
 // The poll of the log stands on a missing revision and the wait of an
 // acquire does not end before the deadline of the client. The answer is
 // the error of that deadline, and the key the acquire has written is
@@ -476,7 +492,7 @@ func TestCreateTimesOutWhilePollStands(t *testing.T) {
 		t.Fatal(err)
 	}
 	settled := &settledStub{stands: true}
-	kv := server.New(ordered(backend, settled), &askedLessor{exists: true}, "", 0, "")
+	kv := server.New(ordered(&mortalBackend{backend}, settled), &askedLessor{exists: true}, "", 0, "")
 
 	synctest.Test(t, func(t *testing.T) {
 		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
@@ -552,9 +568,9 @@ func TestTxnRejectsLeaseRevokedMomentAgo(t *testing.T) {
 // a mutex: the client opens its watch from the revision of the answer. It
 // is answered at the settled revision, with that revision in the header:
 // rows the storage shows above it are left out, since a row below them may
-// still appear. A plain read, a sorted read at a revision asked for, and a
-// sorted read on a backend that does not order its revisions are answered
-// as before.
+// still appear. A plain read, a sorted read at a revision asked for or over
+// all keys, and a sorted read on a backend that does not order its
+// revisions are answered as before.
 func TestSortedRangeReadsAtSettledRevision(t *testing.T) {
 	backend := memoryBackend(t)
 	var revs []int64
@@ -573,6 +589,7 @@ func TestSortedRangeReadsAtSettledRevision(t *testing.T) {
 	}
 	filtered := &etcdserverpb.RangeRequest{Key: []byte(lockPrefix), RangeEnd: []byte("/lock0"), MaxCreateRevision: revs[2]}
 	plain := &etcdserverpb.RangeRequest{Key: []byte(lockPrefix), RangeEnd: []byte("/lock0")}
+	allSorted := &etcdserverpb.RangeRequest{Key: []byte{0}, RangeEnd: []byte{0}, SortTarget: etcdserverpb.RangeRequest_CREATE, SortOrder: etcdserverpb.RangeRequest_ASCEND}
 	cases := []struct {
 		name       string
 		backend    server.Backend
@@ -585,6 +602,7 @@ func TestSortedRangeReadsAtSettledRevision(t *testing.T) {
 		{"plain", ordered(backend, settled), plain, []string{"/lock/a", "/lock/b", "/lock/c"}, revs[2]},
 		{"sorted at a revision", ordered(backend, settled), sorted(revs[2]), []string{"/lock/a", "/lock/b", "/lock/c"}, revs[2]},
 		{"sorted without an order of revisions", backend, sorted(0), []string{"/lock/a", "/lock/b", "/lock/c"}, revs[2]},
+		{"sorted over all keys", ordered(backend, settled), allSorted, []string{server.LeaseRecordKey(sessionLease), "/lock/a", "/lock/b", "/lock/c"}, revs[2]},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -646,5 +664,56 @@ func TestKubernetesShapesKeepOldPath(t *testing.T) {
 	commit("compact", compactTxn(0, "100"))
 	if len(settled.waited) != 0 {
 		t.Errorf("the transactions of kube-apiserver have waited for the settled revisions %v, want none", settled.waited)
+	}
+}
+
+// The reads of a transaction are made at its revision. The key of an
+// acquire is deleted while the answer waits for the settled revision: the
+// answer still reads the key, as it was at the revision of the write. A
+// transaction that compares the mod revision of a key fails its comparison
+// at another mod revision and reads, where it holds, the key it has
+// written.
+func TestTxnReadsAtItsRevision(t *testing.T) {
+	backend := memoryBackend(t)
+	settled := &settledStub{}
+	settled.onWait = func() {
+		if _, _, deleted, err := backend.Delete(context.Background(), lockKey, 0); err != nil || !deleted {
+			t.Errorf("the delete during the wait: deleted %v, error %v", deleted, err)
+		}
+	}
+	kv := server.New(ordered(backend, settled), &askedLessor{exists: true}, "", 0, "")
+
+	resp, err := kv.Txn(t.Context(), acquireTxn(lockKey, sessionLease))
+	if err != nil || !resp.Succeeded {
+		t.Fatalf("acquire: answer %v, error %v; want a success", resp, err)
+	}
+	oldest := resp.Responses[1].GetResponseRange()
+	if len(oldest.Kvs) != 1 || string(oldest.Kvs[0].Key) != lockKey || oldest.Kvs[0].CreateRevision != resp.Header.Revision || oldest.Header.Revision != resp.Header.Revision {
+		t.Errorf("the acquire at the revision %d has read %v, want its own key as it was written", resp.Header.Revision, oldest)
+	}
+
+	const key = "/config/leader"
+	created, err := backend.Create(t.Context(), key, []byte("first"), 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	byMod := func(revision int64) *etcdserverpb.TxnRequest {
+		return &etcdserverpb.TxnRequest{
+			Compare: []*etcdserverpb.Compare{{
+				Key: []byte(key), Target: etcdserverpb.Compare_MOD, Result: etcdserverpb.Compare_EQUAL,
+				TargetUnion: &etcdserverpb.Compare_ModRevision{ModRevision: revision},
+			}},
+			Success: []*etcdserverpb.RequestOp{putOp(key, 0), getOp(key)},
+		}
+	}
+	if resp, err := kv.Txn(t.Context(), byMod(created+1)); err != nil || resp.Succeeded || len(resp.Responses) != 0 {
+		t.Errorf("a write at another mod revision: answer %v, error %v; want a failed comparison without answers", resp, err)
+	}
+	resp, err = kv.Txn(t.Context(), byMod(created))
+	if err != nil || !resp.Succeeded || len(resp.Responses) != 2 {
+		t.Fatalf("a write at the mod revision: answer %v, error %v; want a success with two answers", resp, err)
+	}
+	if read := resp.Responses[1].GetResponseRange().Kvs; len(read) != 1 || string(read[0].Value) != "v" || read[0].ModRevision != resp.Header.Revision || read[0].CreateRevision != created {
+		t.Errorf("the write at the revision %d has read %v, want the key as it has written it", resp.Header.Revision, read)
 	}
 }
