@@ -99,3 +99,27 @@ func TestKeyUnderLeaseUnknownToMemoryIsKept(t *testing.T) {
 		}
 	})
 }
+
+// The event of a key written under a lease comes after the lease has ended:
+// the lessor reads the record, finds none and deletes the key.
+func TestKeyPutAfterLeaseDeathIsRemoved(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx := t.Context()
+		storage := newStorage(t)
+		lessor := New(storage)
+		go lessor.Run(ctx)
+		synctest.Wait()
+
+		id := grant(ctx, t, lessor, 10)
+		if err := lessor.Revoke(ctx, id); err != nil {
+			t.Fatalf("revoke: %v", err)
+		}
+		synctest.Wait()
+		const key = "/locks/late"
+		putUnder(ctx, t, storage, key, id)
+		synctest.Wait()
+		if kv := keyStored(ctx, t, storage, key); kv != nil {
+			t.Errorf("key written under an ended lease is still there: %v", kv)
+		}
+	})
+}
