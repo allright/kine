@@ -317,3 +317,56 @@ func TestLateCommitWithSlowPoll(t *testing.T) {
 		t.Run(name, func(t *testing.T) { lateCommit(t, when, 6*time.Second, 1500*time.Millisecond) })
 	}
 }
+
+// TestWaiterSeesLateCommittedUnlock: a session holds the mutex and another
+// one, on the second kine, waits for it and is about to read the queue. The
+// delete of the key of the holder is held before its commit, and a key
+// written through the second kine takes a higher revision meanwhile. The
+// waiting session then reads the queue, still with the key of the holder in
+// it, and opens its watch from the revision of that read. When the delete
+// is committed, below the revision of the other write, the waiting session
+// has to get the mutex, and not wait for a delete it was never sent.
+func TestWaiterSeesLateCommittedUnlock(t *testing.T) {
+	stand := newLockStand(t)
+	ctx := recipeContext(t)
+	holder := concurrency.NewMutex(newSession(ctx, t, stand.a, 60), orderLockPrefix)
+	if err := holder.Lock(ctx); err != nil {
+		t.Fatalf("lock of the first session: %v", err)
+	}
+
+	stand.gate.armed.Store(true)
+	locked := make(chan error, 1)
+	go func() { locked <- concurrency.NewMutex(newSession(ctx, t, stand.b, 60), orderLockPrefix).Lock(ctx) }()
+	select {
+	case <-stand.gate.stopped:
+	case err := <-locked:
+		t.Fatalf("the second session did not wait behind the holder: lock returned %v", err)
+	case <-ctx.Done():
+		t.Fatalf("the second session did not come to the read of the queue: %v", ctx.Err())
+	}
+
+	release := holdRows(ctx, t, stand.db, "AFTER", fmt.Sprintf("NEW.name = '%s' AND NEW.deleted = 1", holder.Key()))
+	unlocked := make(chan error, 1)
+	go func() { unlocked <- holder.Unlock(ctx) }()
+	waitHeld(ctx, t, stand.db)
+	put(t, stand.b, "/order/other", "v")
+
+	close(stand.gate.resume)
+	select {
+	case <-stand.gate.answered:
+	case <-ctx.Done():
+		t.Fatalf("the read of the queue was not answered: %v", ctx.Err())
+	}
+	release()
+	if err := <-unlocked; err != nil {
+		t.Fatalf("unlock of the first session: %v", err)
+	}
+	select {
+	case err := <-locked:
+		if err != nil {
+			t.Fatalf("lock of the second session: %v", err)
+		}
+	case <-time.After(2 * requestTimeout):
+		t.Fatalf("the second session did not get the mutex in %s after the unlock was committed", 2*requestTimeout)
+	}
+}
