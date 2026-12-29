@@ -70,6 +70,9 @@ type Lessor struct {
 	broken map[int64]int64
 	// keys are the keys under the leases.
 	keys keyIndex
+	// orphaned are the leases ended by another kine that had keys then,
+	// with the time at which the lessor looks at what is left of them.
+	orphaned map[int64]time.Time
 	// queue holds the times at which the leases are to be looked at.
 	queue dueQueue
 	// wake tells the expiry that the queue has a new entry.
@@ -85,15 +88,16 @@ type Lessor struct {
 // lease until Run is called.
 func New(storage server.Backend) *Lessor {
 	return &Lessor{
-		storage: storage,
-		newID:   randomID,
-		leases:  map[int64]*lease{},
-		granted: map[int64]struct{}{},
-		broken:  map[int64]int64{},
-		keys:    newKeyIndex(),
-		jitter:  rand.N(maxJitter),
-		limit:   maxLeases,
-		wake:    make(chan struct{}, 1),
+		storage:  storage,
+		newID:    randomID,
+		leases:   map[int64]*lease{},
+		granted:  map[int64]struct{}{},
+		broken:   map[int64]int64{},
+		keys:     newKeyIndex(),
+		orphaned: map[int64]time.Time{},
+		jitter:   rand.N(maxJitter),
+		limit:    maxLeases,
+		wake:     make(chan struct{}, 1),
 	}
 }
 

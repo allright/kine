@@ -201,6 +201,7 @@ func (l *Lessor) apply(ctx context.Context, event *server.Event) {
 	}
 	if event.Delete {
 		l.forget(id, event.KV.ModRevision)
+		l.orphan(id)
 		return
 	}
 	l.note(event.KV)

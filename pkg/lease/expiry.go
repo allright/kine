@@ -67,10 +67,11 @@ func (q *dueQueue) Pop() any {
 }
 
 // expiring is a lease whose time is up, with the revision it is to be
-// deleted at.
+// deleted at; or a lease ended elsewhere whose keys are to be looked at.
 type expiring struct {
 	id       int64
 	revision int64
+	orphaned bool
 }
 
 // observe takes note of a write of the record of the lease, a grant or a
@@ -111,11 +112,7 @@ func (l *Lessor) lifetime(id, ttl int64) time.Duration {
 func (l *Lessor) schedule(id int64, known *lease, wait time.Duration) {
 	known.deadline = time.Now().Add(wait)
 	l.leases[id] = known
-	heap.Push(&l.queue, due{at: known.deadline, id: id})
-	select {
-	case l.wake <- struct{}{}:
-	default:
-	}
+	l.enqueue(due{at: known.deadline, id: id})
 }
 
 // forget drops the lease whose record was deleted at the revision, unless
@@ -134,6 +131,10 @@ func (l *Lessor) runExpiry(ctx context.Context) {
 	for {
 		expired, wait, queued := l.takeDue()
 		for _, e := range expired {
+			if e.orphaned {
+				l.confirmOrphans(ctx, e.id)
+				continue
+			}
 			l.end(ctx, e)
 		}
 		if len(expired) > 0 {
@@ -161,8 +162,8 @@ func (l *Lessor) takeDue() (expired []expiring, wait time.Duration, queued bool)
 	now := time.Now()
 	for len(l.queue) > 0 {
 		next := l.queue[0]
-		known := l.leases[next.id]
-		if known == nil || !known.deadline.Equal(next.at) {
+		entry, counts := l.dueEntry(next)
+		if !counts {
 			// the lease is gone or was renewed after this entry
 			heap.Pop(&l.queue)
 			continue
@@ -171,9 +172,47 @@ func (l *Lessor) takeDue() (expired []expiring, wait time.Duration, queued bool)
 			return expired, next.at.Sub(now), true
 		}
 		heap.Pop(&l.queue)
-		expired = append(expired, expiring{id: next.id, revision: known.revision})
+		delete(l.orphaned, next.id)
+		expired = append(expired, entry)
 	}
 	return expired, 0, false
+}
+
+// dueEntry tells what an entry of the queue stands for: a lease whose
+// deadline it is, or the keys of a lease ended elsewhere. An entry that
+// stands for neither does not count. The caller holds the lock.
+func (l *Lessor) dueEntry(entry due) (e expiring, counts bool) {
+	if known := l.leases[entry.id]; known != nil && known.deadline.Equal(entry.at) {
+		return expiring{id: entry.id, revision: known.revision}, true
+	}
+	if at, orphaned := l.orphaned[entry.id]; orphaned && at.Equal(entry.at) {
+		return expiring{id: entry.id, orphaned: true}, true
+	}
+	return expiring{}, false
+}
+
+// orphan has the keys of a lease, whose record was deleted by another kine,
+// looked at after the grace period: the kine that has ended the lease
+// deletes its keys first, the others only when it does not.
+func (l *Lessor) orphan(id int64) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if len(l.keys.byLease[id]) == 0 {
+		return
+	}
+	at := time.Now().Add(minGrace + l.jitter)
+	l.orphaned[id] = at
+	l.enqueue(due{at: at, id: id})
+}
+
+// enqueue puts the entry into the queue and tells the expiry. The caller
+// holds the lock.
+func (l *Lessor) enqueue(entry due) {
+	heap.Push(&l.queue, entry)
+	select {
+	case l.wake <- struct{}{}:
+	default:
+	}
 }
 
 // end deletes the record of the lease on the condition that it is still at
