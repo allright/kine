@@ -29,6 +29,8 @@ func (s *KVServerBridge) MemberUpdate(ctx context.Context, r *etcdserverpb.Membe
 	if r.ID != 0 {
 		return nil, rpctypes.ErrGRPCMemberNotFound
 	}
+	// the etcd server leaves this check to its client; a client of another kind
+	// would otherwise get its bad addresses back from the list of members
 	if _, err := types.NewURLs(r.PeerURLs); err != nil {
 		return nil, rpctypes.ErrGRPCMemberBadURLs
 	}
