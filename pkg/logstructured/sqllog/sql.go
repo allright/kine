@@ -550,7 +550,6 @@ func (s *SQLLog) poll(result chan server.EventBatch, pollStart int64) {
 	var (
 		stmt         *query.Stmt
 		skip         int64
-		skipTime     time.Time
 		waitForMore  = true
 		pollRevision = pollStart
 		trace        = logrus.IsLevelEnabled(logrus.TraceLevel)
@@ -627,19 +626,17 @@ func (s *SQLLog) poll(result chan server.EventBatch, pollStart int64) {
 			next := rev + 1
 			// Ensure that we are notifying events in a sequential fashion. For example if we find row 4 before 3
 			// we don't want to notify row 4 because 3 is essentially dropped forever.
+			// A missing revision is passed only once its row is visible: the real one or the
+			// fill record. Until then the poll stands, however long that takes; an insert that
+			// commits late would otherwise show up below a revision watchers have already seen.
 			if event.KV.ModRevision != next {
 				if trace {
 					logrus.Tracef("MODREVISION GAP: expected %v, got %v", next, event.KV.ModRevision)
 				}
-				if canSkipRevision(next, skip, skipTime) {
-					// This situation should never happen, but we have it here as a fallback just for unknown reasons
-					// we don't want to pause all watches forever
-					logrus.Errorf("GAP %s, revision=%d, delete=%v, next=%d", event.KV.Key, event.KV.ModRevision, event.Delete, next)
-				} else if skip != next {
-					// This is the first time we have encountered this missing revision, so record time start
-					// and trigger a quick retry for simple out of order events
+				if skip != next {
+					// This is the first time we have encountered this missing revision, so
+					// trigger a quick retry for simple out of order events
 					skip = next
-					skipTime = time.Now()
 					select {
 					case s.notify <- next:
 					default:
@@ -721,10 +718,6 @@ func (s *SQLLog) notifyRevision(revision int64) {
 	case s.notify <- revision:
 	default:
 	}
-}
-
-func canSkipRevision(rev, skip int64, skipTime time.Time) bool {
-	return rev == skip && time.Since(skipTime) > time.Second
 }
 
 func (s *SQLLog) Count(ctx context.Context, key, end string, revision int64) (int64, int64, error) {
