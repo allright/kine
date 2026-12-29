@@ -2,10 +2,12 @@ package lease
 
 import (
 	"context"
+	"fmt"
 	"testing"
 	"testing/synctest"
 	"time"
 
+	"github.com/google/go-cmp/cmp"
 	"github.com/k3s-io/kine/pkg/server"
 )
 
@@ -201,6 +203,54 @@ func TestGrantSeenByWatchFirstIsOwn(t *testing.T) {
 		sleepUntil(t, start, 10*time.Second+time.Millisecond)
 		if stored(ctx, t, storage, id) != nil {
 			t.Error("the lease of the lessor itself is still there after 10 s: it waits the grace period")
+		}
+	})
+}
+
+// refusedOnce is a storage that refuses the first delete though the record
+// is at the revision asked for, the way a storage does when its own write
+// has failed halfway; it answers with the record as it is.
+type refusedOnce struct {
+	server.Backend
+	refused bool
+}
+
+func (s *refusedOnce) Delete(ctx context.Context, key string, revision int64) (int64, *server.KeyValue, bool, error) {
+	if s.refused {
+		return s.Backend.Delete(ctx, key, revision)
+	}
+	s.refused = true
+	current, record, err := s.Backend.Get(ctx, key, 0, false)
+	return current, record, false, err
+}
+
+// The storage refuses to delete the record of a lease whose time is up and
+// answers with the record at the very revision the lessor has asked for:
+// nobody has renewed the lease. The lessor says so in the log and tries
+// again in a second; the lease does not get its time to live once more.
+func TestRefusedDeleteAtSameRevisionIsRetried(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx := t.Context()
+		warnings := warningLog(t)
+		inner := newStorage(t)
+		lessor := New(unwatched{&refusedOnce{Backend: inner}})
+		go lessor.Run(ctx)
+		start := time.Now()
+
+		id := grant(ctx, t, lessor, 10)
+		granted := stored(ctx, t, inner, id).ModRevision
+		sleepUntil(t, start, 10*time.Second+time.Millisecond)
+		if stored(ctx, t, inner, id) == nil {
+			t.Fatal("the lease is gone at 10 s: the storage has not refused the delete")
+		}
+		want := []string{fmt.Sprintf("Lease %d was not ended though its record is at the revision %d the delete asked for, next try in 1s", id, granted)}
+		if diff := cmp.Diff(want, warnings()); diff != "" {
+			t.Errorf("warnings after the refused delete (-want +got):\n%s", diff)
+		}
+
+		sleepUntil(t, start, 11*time.Second+time.Millisecond)
+		if stored(ctx, t, inner, id) != nil {
+			t.Error("the lease is still there at 11 s: the delete was not tried again a second after the refusal")
 		}
 	})
 }

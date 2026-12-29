@@ -193,6 +193,19 @@ func TestReconcileForgetsLeaseEndedUnseen(t *testing.T) {
 // errorLog collects what is logged as an error until the end of the test.
 func errorLog(t *testing.T) func() []string {
 	t.Helper()
+	return logOf(t, func(level logrus.Level) bool { return level <= logrus.ErrorLevel })
+}
+
+// warningLog collects what is logged as a warning until the end of the test.
+func warningLog(t *testing.T) func() []string {
+	t.Helper()
+	return logOf(t, func(level logrus.Level) bool { return level == logrus.WarnLevel })
+}
+
+// logOf collects what is logged at the wanted levels until the end of the
+// test.
+func logOf(t *testing.T, wanted func(logrus.Level) bool) func() []string {
+	t.Helper()
 	logger := logrus.StandardLogger()
 	before := logger.ReplaceHooks(logrus.LevelHooks{})
 	hook := logtest.NewLocal(logger)
@@ -200,7 +213,7 @@ func errorLog(t *testing.T) func() []string {
 	return func() []string {
 		var messages []string
 		for _, entry := range hook.AllEntries() {
-			if entry.Level <= logrus.ErrorLevel {
+			if wanted(entry.Level) {
 				messages = append(messages, entry.Message)
 			}
 		}
