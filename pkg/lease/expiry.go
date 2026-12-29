@@ -5,12 +5,20 @@ import (
 	"context"
 	"time"
 
+	"github.com/k3s-io/kine/pkg/server"
 	"github.com/sirupsen/logrus"
 )
 
 // retryInterval is how long the lessor waits after an error of the storage
 // before it asks again.
 const retryInterval = time.Second
+
+// renewWindow is how long a lease, whose time came while the storage was
+// down, is left for a renewal once the storage answers again: its holder
+// could not renew it during the outage either. A client that lives renews
+// within a second; a dead one keeps the others waiting for this long.
+// etcd extends its leases the same way when the leader changes.
+const renewWindow = 5 * time.Second
 
 // requestTimeout is how long the lessor waits for the answer of the storage
 // to one request. A storage that does not answer at all must not stop the
@@ -41,6 +49,8 @@ type lease struct {
 	revision int64
 	// deadline is when the lessor tries to end the lease.
 	deadline time.Time
+	// missed says that the storage was down when the lessor tried.
+	missed bool
 }
 
 // due is a time at which a lease has to be looked at. A renewal leaves the
@@ -72,6 +82,8 @@ type expiring struct {
 	id       int64
 	revision int64
 	orphaned bool
+	// missed: the storage was down at an earlier try, see renewWindow.
+	missed bool
 }
 
 // observe takes note of a write of the record of the lease, a grant or a
@@ -220,7 +232,7 @@ func (l *Lessor) takeDue() (expired []expiring, wait time.Duration, queued bool)
 // stands for neither does not count. The caller holds the lock.
 func (l *Lessor) dueEntry(entry due) (e expiring, counts bool) {
 	if known := l.leases[entry.id]; known != nil && known.deadline.Equal(entry.at) {
-		return expiring{id: entry.id, revision: known.revision}, true
+		return expiring{id: entry.id, revision: known.revision, missed: known.missed}, true
 	}
 	if at, orphaned := l.orphaned[entry.id]; orphaned && at.Equal(entry.at) {
 		return expiring{id: entry.id, orphaned: true}, true
@@ -257,14 +269,18 @@ func (l *Lessor) enqueue(entry due) {
 // or lost on its way, has moved the record on: the delete does not go
 // through and the lease gets its whole time to live again. A delete refused
 // with the record still at that revision is tried again: nobody has renewed
-// the lease. It tells whether the storage has answered.
+// the lease. A lease the storage was down for is not ended but asked
+// about, see reprieve. It tells whether the storage has answered.
 func (l *Lessor) end(ctx context.Context, e expiring) (answered bool) {
+	if e.missed {
+		return l.reprieve(ctx, e)
+	}
 	request, cancel := withDeadline(ctx)
 	revision, record, ended, err := l.storage.Delete(request, recordKey(e.id), e.revision)
 	cancel()
 	if err != nil {
 		l.storageFailed(ctx, err)
-		l.retry(e)
+		l.miss(e)
 		return false
 	}
 	l.storageAnswered()
@@ -282,13 +298,55 @@ func (l *Lessor) end(ctx context.Context, e expiring) (answered bool) {
 		l.retry(e)
 		return true
 	}
+	l.renewed(e.id, record)
+	return true
+}
+
+// renewed gives the lease, whose record was found at another revision than
+// the lessor knew, its whole time to live from now.
+func (l *Lessor) renewed(id int64, record *server.KeyValue) {
 	ttl, err := recordTTL(record)
 	if err != nil {
-		l.reportBroken(e.id, record.ModRevision, err)
-		l.forget(e.id, record.ModRevision)
+		l.reportBroken(id, record.ModRevision, err)
+		l.forget(id, record.ModRevision)
+		return
+	}
+	l.restart(id, ttl, record.ModRevision)
+}
+
+// reprieve asks the storage, which was down when the lease was to be ended,
+// for the record of the lease instead of deleting it. While the storage
+// does not answer, the lease is asked about again after the retry interval.
+// Once it answers, a lease that was renewed elsewhere has its whole time to
+// live, and any other is ended only after the time for a renewal. An
+// outage after that time gives it once more, an outage within it does not:
+// a lease nobody renews lives for each outage and that time, no longer.
+func (l *Lessor) reprieve(ctx context.Context, e expiring) (answered bool) {
+	request, cancel := withDeadline(ctx)
+	revision, record, err := l.storage.Get(request, recordKey(e.id), 0, false)
+	cancel()
+	if err != nil {
+		l.storageFailed(ctx, err)
+		l.miss(e)
+		return false
+	}
+	l.storageAnswered()
+	if record == nil {
+		// ended, maybe by the delete of this lessor whose answer was lost
+		l.gone(e.id, revision)
+		l.deleteLater(l.keysOf(e.id))
 		return true
 	}
-	l.restart(e.id, ttl, record.ModRevision)
+	if record.ModRevision != e.revision {
+		l.renewed(e.id, record)
+		return true
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if known := l.leases[e.id]; known != nil && known.revision == e.revision {
+		known.missed = false
+		l.schedule(e.id, known, renewWindow)
+	}
 	return true
 }
 
@@ -301,7 +359,19 @@ func (l *Lessor) putOff(expired []expiring) {
 			l.confirmLater(e.id)
 			continue
 		}
-		l.retry(e)
+		l.miss(e)
+	}
+}
+
+// miss has the lease, which could not be ended because the storage is
+// down, asked about after the retry interval, unless a renewal was seen
+// meanwhile.
+func (l *Lessor) miss(e expiring) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if known := l.leases[e.id]; known != nil && known.revision == e.revision {
+		known.missed = true
+		l.schedule(e.id, known, retryInterval)
 	}
 }
 

@@ -14,15 +14,22 @@ import (
 )
 
 // countedOutage is a storage that is down for a while, and counts the
-// deletes it is asked for meanwhile.
+// requests for a key it is asked meanwhile.
 type countedOutage struct {
 	*outage
-	deletes atomic.Int64
+	requests atomic.Int64
+}
+
+func (s *countedOutage) Get(ctx context.Context, key string, revision int64, keysOnly bool) (int64, *server.KeyValue, error) {
+	if s.down.Load() {
+		s.requests.Add(1)
+	}
+	return s.outage.Get(ctx, key, revision, keysOnly)
 }
 
 func (s *countedOutage) Delete(ctx context.Context, key string, revision int64) (int64, *server.KeyValue, bool, error) {
 	if s.down.Load() {
-		s.deletes.Add(1)
+		s.requests.Add(1)
 	}
 	return s.outage.Delete(ctx, key, revision)
 }
@@ -31,10 +38,11 @@ func (s *countedOutage) Delete(ctx context.Context, key string, revision int64) 
 // look at the three keys of a lease ended elsewhere, and over a reconcile.
 // The log has one warning for the whole outage and one line when it is
 // over, not a line for every lease and key at every try. The lessor asks
-// the storage once a second, not once for every lease: after two deletes of
-// keys failed in a row it leaves the third, and one failed end of a lease
-// puts off the other two. All of it is done within a second after the
-// storage is back.
+// the storage once a second, not once for every lease: the question about
+// the lease of the keys fails and the keys are left, and one failed end of
+// a lease puts off the other two. The keys are deleted within a second
+// after the storage is back, and the leases 5 seconds after its first
+// answer: nobody could renew them meanwhile.
 func TestStorageOutageIsReportedOnceAndAskedOncePerSecond(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		ctx := t.Context()
@@ -69,9 +77,10 @@ func TestStorageOutageIsReportedOnceAndAskedOncePerSecond(t *testing.T) {
 		storage.down.Store(true)
 
 		sleepUntil(t, start, 64*time.Second+500*time.Millisecond)
-		// the keys at 6 s: 2 deletes; the leases from 10 s to 64 s: 55 tries
-		if deletes := storage.deletes.Load(); deletes != 57 {
-			t.Errorf("%d deletes were asked of the storage while it was down, want 57", deletes)
+		// the lease of the keys at 6 s: 1 question; the leases from 10 s to
+		// 64 s: 55 tries, a delete and then questions
+		if requests := storage.requests.Load(); requests != 56 {
+			t.Errorf("%d requests were sent to the storage while it was down, want 56", requests)
 		}
 		const back = "The storage answers the lessor again after 59s"
 		want := []string{"The storage has failed a request of the lessor: leases are not ended and their keys are not deleted until it answers, it is asked again every 1s: storage is down"}
@@ -81,10 +90,15 @@ func TestStorageOutageIsReportedOnceAndAskedOncePerSecond(t *testing.T) {
 
 		storage.down.Store(false)
 		sleepUntil(t, start, 65*time.Second+time.Millisecond)
-		for _, id := range leases {
-			wantKeys(ctx, t, inner, false, "a second after the storage is back", recordKey(id))
-		}
 		wantKeys(ctx, t, inner, false, "a second after the storage is back", keys...)
+		// asked at 65 s, the first answer: 5 s from then
+		for _, id := range leases {
+			wantKeys(ctx, t, inner, true, "a second after the storage is back", recordKey(id))
+		}
+		sleepUntil(t, start, 70*time.Second+time.Millisecond)
+		for _, id := range leases {
+			wantKeys(ctx, t, inner, false, "5 s after the first answer of the storage", recordKey(id))
+		}
 		if diff := cmp.Diff(append(want, back), lines()); diff != "" {
 			t.Errorf("log after the outage (-want +got):\n%s", diff)
 		}
