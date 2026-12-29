@@ -96,6 +96,10 @@ type settledStub struct {
 	stands bool
 	// settled is what SettledRevision returns.
 	settled int64
+	// stored is what StoredRevision returns: the highest revision of the
+	// storage itself; asked counts the calls.
+	stored int64
+	asked  int
 	// onWait is called by WaitSettled before it returns.
 	onWait func()
 }
@@ -116,6 +120,13 @@ func (s *settledStub) WaitSettled(ctx context.Context, rev int64) error {
 
 func (s *settledStub) SettledRevision(context.Context) (int64, error) {
 	return s.settled, nil
+}
+
+func (s *settledStub) StoredRevision(context.Context) (int64, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.asked++
+	return s.stored, nil
 }
 
 // ordered returns the backend as one that orders its revisions.

@@ -53,7 +53,7 @@ func TestSortedRangeReadsAtSettledRevision(t *testing.T) {
 			}
 			// the poll comes to the revision waited for, and a key is
 			// written right after it
-			settled := &settledStub{settled: last - 1}
+			settled := &settledStub{settled: last - 1, stored: last}
 			settled.onWait = func() {
 				settled.settled = last
 				if _, err := storage.Create(context.Background(), "/lock/d", nil, 0); err != nil {
@@ -84,5 +84,60 @@ func TestSortedRangeReadsAtSettledRevision(t *testing.T) {
 				t.Errorf("the read has waited for the settled revisions %v, want %v", settled.waited, tc.wantWaited)
 			}
 		})
+	}
+}
+
+// staleBackend is the storage as a kine that has not looked at it for a
+// while remembers it: its current revision is the one of the last look.
+type staleBackend struct {
+	server.Backend
+	remembered int64
+}
+
+func (b *staleBackend) CurrentRevision(context.Context) (int64, error) {
+	return b.remembered, nil
+}
+
+// Two kine on one storage: a key was written through the other one a moment
+// ago and this kine has not seen its row, so the highest revision it
+// remembers is below it. The read of the queue of a mutex through this kine
+// asks the storage itself for its highest revision, waits until the settled
+// revision has reached it and has the key: a client that wrote its key
+// through one kine and reads the queue through the other finds its rival.
+func TestSortedRangeAsksStorageForHighestRevision(t *testing.T) {
+	const last = 4 // the key written through the other kine
+	storage := memoryBackend(t)
+	for _, key := range []string{"/lock/a", "/lock/b", "/lock/c"} {
+		if _, err := storage.Create(t.Context(), key, nil, 0); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// the poll of this kine comes to whatever revision it is made to wait for
+	settled := &settledStub{settled: last - 1, stored: last}
+	settled.onWait = func() {
+		settled.mu.Lock()
+		defer settled.mu.Unlock()
+		settled.settled = max(settled.settled, settled.waited[len(settled.waited)-1])
+	}
+	kv := server.New(ordered(&staleBackend{Backend: storage, remembered: last - 1}, settled), &askedLessor{}, "", 0, "")
+
+	r := oldestRange(lockPrefix)
+	r.Limit = 0
+	resp, err := kv.Range(t.Context(), r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var keys []string
+	for _, kv := range resp.Kvs {
+		keys = append(keys, string(kv.Key))
+	}
+	if want := []string{"/lock/a", "/lock/b", "/lock/c"}; !slices.Equal(keys, want) {
+		t.Errorf("keys %v, want %v", keys, want)
+	}
+	if resp.Header.Revision != last {
+		t.Errorf("header revision %d, want %d", resp.Header.Revision, last)
+	}
+	if !slices.Equal(settled.waited, []int64{last}) {
+		t.Errorf("the read has waited for the settled revisions %v, want [%d]", settled.waited, last)
 	}
 }
