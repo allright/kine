@@ -19,7 +19,29 @@ func keyNames(kvs []*KeyValue) []string {
 // Keys created after the given revision are dropped, a key created at the
 // revision itself stays.
 func TestPruneByRevision(t *testing.T) {
-	t.Skip("TODO: drop keys above the greatest create revision")
+	kvs := []*KeyValue{
+		{Key: "a", CreateRevision: 9},
+		{Key: "b", CreateRevision: 3, ModRevision: 20},
+		{Key: "c", CreateRevision: 5},
+	}
+	tests := []struct {
+		name string
+		max  int64
+		want []string
+	}{
+		{"no filter", 0, []string{"a", "b", "c"}},
+		{"between", 6, []string{"b", "c"}},
+		{"at a create revision", 5, []string{"b", "c"}},
+		{"right below a create revision", 4, []string{"b"}},
+		{"below all", 2, []string{}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := keyNames(pruneByRevision(slices.Clone(kvs), tt.max)); !slices.Equal(got, tt.want) {
+				t.Errorf("keys = %q, want %q", got, tt.want)
+			}
+		})
+	}
 }
 
 // Keys are ordered by create revision, ascending or descending; keys with the
