@@ -279,3 +279,32 @@ func TestDeleteEmptyKeyRefused(t *testing.T) {
 		get(t, c, key)
 	})
 }
+
+// The bookkeeping key of kube-apiserver is deleted like any other key, and
+// the history stays compacted to the same revision.
+func TestDeleteBookkeepingKey(t *testing.T) {
+	conform(t, func(t testing.TB, c *clientv3.Client) {
+		const key = "/conformance/history"
+
+		first := put(t, c, key, "one")
+		second := put(t, c, key, "two")
+		put(t, c, key, "three")
+		compact(t, c, second)
+
+		resp, err := c.Delete(requestContext(t), "compact_rev_key")
+		if err != nil {
+			t.Fatalf("delete of the bookkeeping key: %v", err)
+		}
+		if resp.Deleted != 1 {
+			t.Errorf("deleted %d keys, want 1", resp.Deleted)
+		}
+		checkRange(t, c, "compact_rev_key", nil)
+
+		if kv := checkRange(t, c, key, []string{key}, clientv3.WithRev(second)).Kvs[0]; string(kv.Value) != "two" {
+			t.Errorf("value at the compacted revision = %q, want %q", kv.Value, "two")
+		}
+		if _, err := c.Get(requestContext(t), key, clientv3.WithRev(first)); !errors.Is(err, rpctypes.ErrCompacted) {
+			t.Errorf("read before the compacted revision: error %v, want %v", err, rpctypes.ErrCompacted)
+		}
+	})
+}
