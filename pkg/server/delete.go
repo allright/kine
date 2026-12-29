@@ -59,6 +59,9 @@ func (l *LimitedServer) DeleteRange(ctx context.Context, r *etcdserverpb.DeleteR
 	}
 
 	for {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		resp, err := l.deleteSingle(ctx, string(r.Key), 0, r.PrevKv, true)
 		if err != nil {
 			return nil, err
