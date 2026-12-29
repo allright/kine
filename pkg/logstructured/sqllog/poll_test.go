@@ -451,14 +451,20 @@ func TestNoStopWhenPollAdvancesDuringCheck(t *testing.T) {
 				db := fakedb.New(t)
 				db.PutRange(1, 20)
 				_, events := startPollWith(t, db, drivers.Config{CompactInterval: checkInterval})
-				sentWithin(t, events, 10*time.Second)
+				// Nothing may hold the poll back: its events are read as they come.
+				go func() {
+					for range events {
+					}
+				}()
+				time.Sleep(10 * time.Second)
 
 				checks := 0
 				db.AnswerCurrentRevision(func(highest int64) int64 {
 					checks++
 					return answer(db, checks, highest)
 				})
-				sentWithin(t, events, 4*checkInterval)
+				time.Sleep(4 * checkInterval)
+				synctest.Wait()
 				if checks != 4 {
 					t.Fatalf("the database was asked for its revision %d times, want 4", checks)
 				}
