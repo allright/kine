@@ -186,6 +186,13 @@ func (l *LimitedServer) createTxn(ctx context.Context, t singleKeyTxn) (*etcdser
 	if err := l.waiter.WaitSettled(ctx, kv.CreateRevision); err != nil {
 		return nil, err
 	}
+	// the key may be the one an earlier acquire of this session wrote under
+	// a lease that has ended since, and be deleted right now: the lessor
+	// answers from its memory, the record says it. A record that is there
+	// now was there when the key was read: a lease does not come back.
+	if err := l.checkLeaseStored(ctx, t.put.Lease); err != nil {
+		return nil, err
+	}
 	return l.txnResponse(ctx, t, false, rev)
 }
 
