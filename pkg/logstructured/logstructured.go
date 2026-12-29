@@ -270,7 +270,9 @@ func (l *LogStructured) Watch(ctx context.Context, revision int64) server.WatchR
 
 	result <- batch
 
-	rev := wr.CurrentRevision
+	// The stream goes on from the border of the catch-up. A watch that starts
+	// above it wants nothing below its own start either.
+	rev := max(wr.CurrentRevision, revision)
 	go func() {
 		defer cancel()
 		defer close(result)
