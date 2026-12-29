@@ -5,12 +5,21 @@ import (
 	"errors"
 
 	"go.etcd.io/etcd/api/v3/etcdserverpb"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 )
+
+// ErrLeaseIDChosenByServer refuses a grant that asks for a lease number of
+// its own: a number is unique only when the storage has given it out.
+var ErrLeaseIDChosenByServer = status.Error(codes.InvalidArgument, "etcdserver: the lease ID is chosen by the server")
 
 // explicit interface check
 var _ etcdserverpb.LeaseServer = (*KVServerBridge)(nil)
 
 func (s *KVServerBridge) LeaseGrant(ctx context.Context, req *etcdserverpb.LeaseGrantRequest) (*etcdserverpb.LeaseGrantResponse, error) {
+	if req.ID != 0 {
+		return nil, ErrLeaseIDChosenByServer
+	}
 	id, err := s.lessor.Grant(ctx, req.TTL)
 	if err != nil {
 		return nil, err
