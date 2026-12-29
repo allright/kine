@@ -204,7 +204,7 @@ type difference struct {
 
 // unendedLeaseKeys is the state between two steps: kine grants and keeps
 // leases, and does not yet delete the keys written under one.
-const unendedLeaseKeys = "kine keeps the lease and does not yet delete its keys: a key under a granted lease stays until it is deleted by a request"
+const unendedLeaseKeys = "kine keeps the lease and does not yet delete its keys: a key under a granted lease stays until it is deleted by a request; it changes when the lessor deletes the keys of an ended lease"
 
 // knownDifferences lists, by test name, what is known to differ from etcd
 // on kine. Keep README.md in step.
