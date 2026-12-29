@@ -221,6 +221,9 @@ func TestOrphanCheckReadRacingWithEndDeletesKey(t *testing.T) {
 		storage.armed.Store(true)
 		const key = "/locks/a"
 		putUnder(ctx, t, inner, key, id)
+		// the hook of the read looks every millisecond; the look after the
+		// grace period would come after 2 s
+		time.Sleep(100 * time.Millisecond)
 		synctest.Wait()
 		if storage.armed.Load() {
 			t.Fatal("the lessor has not read the record of the lease of the key")

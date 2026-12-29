@@ -155,8 +155,9 @@ func (l *Lessor) track(event *server.Event) {
 // confirmOrphans reads the record of a lease that is not in the memory of
 // the lessor and has keys. The read is made after the keys were seen: a
 // lease that is in the storage was only missed, it is taken with its whole
-// time to live and its keys stay. With no record the lease has ended, and
-// the keys seen before the read are deleted. A failed read leaves them.
+// time to live and its keys stay. With no record, or with a record the
+// lessor has seen deleted since, the lease has ended, and the keys seen
+// before the read are deleted. A failed read leaves them.
 func (l *Lessor) confirmOrphans(ctx context.Context, id int64) {
 	keys := l.keysOf(id)
 	if len(keys) == 0 {
@@ -171,10 +172,11 @@ func (l *Lessor) confirmOrphans(ctx context.Context, id int64) {
 		}
 		return
 	}
-	if record != nil {
+	if record != nil && !l.endedSince(id, record.ModRevision) {
 		l.note(record)
 		return
 	}
+	// no record, or one the lessor has seen deleted after the read
 	l.deleteKeys(ctx, keys)
 }
 
