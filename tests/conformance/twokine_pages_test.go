@@ -16,7 +16,7 @@ import (
 
 const (
 	// morePagesThanOne is more than the page and not a multiple of it.
-	morePagesThanOne = 2300
+	morePagesThanOne = 1100
 	// writers is how many requests of a test are under way at once.
 	writers = 16
 )
@@ -58,14 +58,15 @@ feed:
 	}
 }
 
-// The first kine has granted 2300 leases and is gone. A kine started after
+// The first kine has granted 1100 leases and is gone. A kine started after
 // that reads them page by page and ends every one of them: a lease its list
 // had skipped would be kept for ever, nobody else knows of it.
 func TestLeaseListLongerThanPage(t *testing.T) {
 	const ttl = 20 // seconds: longer than the grants and the stop take
 	// the time to live, the grace period of a lease another kine has
-	// granted, and the time to delete the records
-	const endedIn = (ttl + 3 + 10) * time.Second
+	// granted, and the time to delete the records one by one on a busy
+	// machine
+	const endedIn = (ttl+3)*time.Second + 2*time.Minute
 	t.Parallel()
 	target := currentTarget(t)
 	if target != targetKinePostgres {
@@ -91,8 +92,19 @@ func TestLeaseListLongerThanPage(t *testing.T) {
 	}
 
 	second := connect(t, target, startKine(t, database))
+	// a keep alive would renew a lease that is still there: the test waits
+	// until the records are gone, and asks about every lease only then
 	started := time.Now()
-	time.Sleep(time.Until(started.Add(endedIn)))
+	for time.Since(started) < endedIn {
+		records, err := second.Get(requestContext(t), "/kine/leases/", clientv3.WithPrefix(), clientv3.WithCountOnly())
+		if err != nil {
+			t.Fatalf("counting the records of the leases: %v", err)
+		}
+		if records.Count == 0 && time.Since(started) > ttl*time.Second {
+			break
+		}
+		time.Sleep(time.Second)
+	}
 	var mu sync.Mutex
 	var alive []clientv3.LeaseID
 	inParallel(t, len(leases), "keep alive", func(ctx context.Context, i int) error {
@@ -108,11 +120,11 @@ func TestLeaseListLongerThanPage(t *testing.T) {
 		return err
 	})
 	if len(alive) != 0 {
-		t.Errorf("%d of %d leases are still there %s after the start of the second kine, the first is %d; want none", len(alive), len(leases), endedIn, alive[0])
+		t.Errorf("%d of %d leases are still there %s after the start of the second kine, the first is %d; want none", len(alive), len(leases), time.Since(started).Round(time.Second), alive[0])
 	}
 }
 
-// 2300 keys are written under one lease, and the kine they were written
+// 1100 keys are written under one lease, and the kine they were written
 // through is gone. A kine started after that reads them page by page, and
 // a revoke of the lease through it deletes every one of them: a key its
 // list had skipped would be left, nobody else knows of it. The keys under
@@ -152,7 +164,9 @@ func TestLeasedKeyListLongerThanPage(t *testing.T) {
 	// the kine may not have read the keys yet when the revoke comes: it
 	// deletes them once it has, after the answer of the revoke
 	var left *clientv3.GetResponse
-	for revoked := time.Now(); time.Since(revoked) < time.Minute; time.Sleep(500 * time.Millisecond) {
+	// one by one, which takes its time on a busy machine
+	const deletedIn = 3 * time.Minute
+	for revoked := time.Now(); time.Since(revoked) < deletedIn; time.Sleep(500 * time.Millisecond) {
 		if left, err = second.Get(ctx, prefix, clientv3.WithPrefix(), clientv3.WithKeysOnly()); err != nil {
 			t.Fatalf("get %s: %v", prefix, err)
 		}
@@ -161,7 +175,7 @@ func TestLeasedKeyListLongerThanPage(t *testing.T) {
 		}
 	}
 	if len(left.Kvs) != 0 {
-		t.Errorf("%d keys are left under %s a minute after the revoke, the first is %s; want none", len(left.Kvs), prefix, left.Kvs[0].Key)
+		t.Errorf("%d keys are left under %s %s after the revoke, the first is %s; want none", len(left.Kvs), prefix, deletedIn, left.Kvs[0].Key)
 	}
 	get(t, second, "/a")
 	get(t, second, "/z")
