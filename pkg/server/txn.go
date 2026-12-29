@@ -284,7 +284,7 @@ func (l *LimitedServer) txnResponse(ctx context.Context, t singleKeyTxn, succeed
 
 // readAt answers a read of a transaction at the revision of the transaction.
 func (l *LimitedServer) readAt(ctx context.Context, r *etcdserverpb.RangeRequest, rev int64) (*etcdserverpb.RangeResponse, error) {
-	at := proto.Clone(r).(*etcdserverpb.RangeRequest)
+	at := proto.CloneOf(r)
 	at.Revision = rev
 	resp, err := l.Range(ctx, at)
 	if err != nil {
