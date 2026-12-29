@@ -22,18 +22,21 @@ type settledRevision struct {
 
 // advance raises the revision, never lowers it, and wakes the waiters.
 func (s *settledRevision) advance(rev int64, ready bool) {
-	s.set(max(rev, s.current()), ready, true)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.rev, s.ready, s.running = max(rev, s.rev), ready, true
+	s.wake()
 }
 
 // stop is called when the poll loop ends: the next one reads the log anew.
 func (s *settledRevision) stop() {
-	s.set(s.current(), false, false)
-}
-
-func (s *settledRevision) set(rev int64, ready, running bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.rev, s.ready, s.running = rev, ready, running
+	s.ready, s.running = false, false
+	s.wake()
+}
+
+func (s *settledRevision) wake() {
 	if s.changed != nil {
 		close(s.changed)
 		s.changed = nil
@@ -50,6 +53,17 @@ func (s *settledRevision) isRunning() bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.running
+}
+
+// below returns rev, or the settled revision if rev is above it and the poll
+// loop is running.
+func (s *settledRevision) below(rev int64) int64 {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.running {
+		return min(rev, s.rev)
+	}
+	return rev
 }
 
 // wait returns the revision once it is ready and has reached rev.

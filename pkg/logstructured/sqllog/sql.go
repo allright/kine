@@ -351,6 +351,11 @@ func (s *SQLLog) compact(compactRev int64, targetCompactRev int64) (int64, int64
 	// Ensure that we never compact the most recent 1000 revisions
 	targetCompactRev = safeCompactRev(targetCompactRev, currentRev, s.compactMinRetain)
 
+	// Never compact above the revision the poll loop has reached. A revision
+	// at or below the compact revision is not a gap to it, so a compaction
+	// above a gap it stands on would let it pass the gap without its row.
+	targetCompactRev = s.settled.below(targetCompactRev)
+
 	// Don't bother compacting to a revision that has already been compacted
 	if targetCompactRev <= compactRev {
 		logrus.Tracef("COMPACT revision %d has already been compacted", targetCompactRev)
