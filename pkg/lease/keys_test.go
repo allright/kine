@@ -289,3 +289,27 @@ func TestStartOrphanScanRacesWithGrant(t *testing.T) {
 		}
 	})
 }
+
+// A lease number below 1<<30 is the time to live of its key, counted by the
+// key expiry of kine, and no lease: the lessor leaves such keys alone, the
+// one it finds at its start and the one written later, though there is no
+// record of a lease with that number.
+func TestLegacyLeaseKeysUntouched(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx := t.Context()
+		storage := newStorage(t)
+		const old, late = "/registry/events/old", "/registry/events/late"
+		const seconds = 5000
+		putUnder(ctx, t, storage, old, seconds)
+		go New(storage).Run(ctx)
+		synctest.Wait()
+		putUnder(ctx, t, storage, late, seconds)
+		time.Sleep(reconcileInterval + time.Second)
+		synctest.Wait()
+		for _, key := range []string{old, late} {
+			if keyStored(ctx, t, storage, key) == nil {
+				t.Errorf("%s, a key with a time to live of %d s, is gone after %s", key, seconds, reconcileInterval+time.Second)
+			}
+		}
+	})
+}
