@@ -6,6 +6,8 @@ import (
 	"slices"
 	"sync"
 	"testing"
+	"testing/synctest"
+	"time"
 
 	"github.com/k3s-io/kine/pkg/drivers"
 	"github.com/k3s-io/kine/pkg/drivers/memory"
@@ -446,4 +448,56 @@ func TestCreateWaitsForSettledRevision(t *testing.T) {
 		t.Errorf("resign: answer %v, error %v; want a success", resp, err)
 	}
 	wantWaited("the proclaim and the resign")
+}
+
+// The poll of the log stands on a missing revision and the wait of an
+// acquire does not end before the deadline of the client. The answer is
+// the error of that deadline, and the key the acquire has written is
+// deleted again: the client does not know its place in the queue and would
+// leave the key in the way of the others. Meanwhile a plain delete of a
+// key and a resign, which let a lock go, are answered at once.
+func TestCreateTimesOutWhilePollStands(t *testing.T) {
+	backend := memoryBackend(t)
+	held, err := backend.Create(t.Context(), "/lock/held", []byte("held"), 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	leader, err := backend.Create(t.Context(), "/election/leader", []byte("leader"), 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	settled := &settledStub{stands: true}
+	kv := server.New(ordered(backend, settled), &askedLessor{exists: true}, "", 0, "")
+
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+		defer cancel()
+		start := time.Now()
+		resp, err := kv.Txn(ctx, acquireTxn(lockKey, sessionLease))
+		if !errors.Is(err, context.DeadlineExceeded) {
+			t.Errorf("acquire: answer %v, error %v; want the deadline error", resp, err)
+		}
+		if waited := time.Since(start); waited != 5*time.Second {
+			t.Errorf("acquire was answered after %s, want at the deadline of 5s", waited)
+		}
+	})
+	if len(settled.waited) != 1 {
+		t.Errorf("the acquire has waited for the revisions %v, want one", settled.waited)
+	}
+	if left := stored(t, backend, lockKey); left != nil {
+		t.Errorf("the key of the acquire is left as %+v, want it deleted", left)
+	}
+
+	if resp, err := kv.DeleteRange(t.Context(), &etcdserverpb.DeleteRangeRequest{Key: []byte("/lock/held")}); err != nil || resp.Deleted != 1 {
+		t.Errorf("delete while the poll stands: answer %v, error %v; want one key deleted", resp, err)
+	}
+	if resp, err := kv.Txn(t.Context(), resignTxn("/election/leader", leader)); err != nil || !resp.Succeeded {
+		t.Errorf("resign while the poll stands: answer %v, error %v; want a success", resp, err)
+	}
+	if left := stored(t, backend, "/lock/held"); left != nil {
+		t.Errorf("the deleted key is left as %+v, created at %d", left, held)
+	}
+	if len(settled.waited) != 1 {
+		t.Errorf("the delete and the resign have waited for a revision: %v", settled.waited)
+	}
 }
