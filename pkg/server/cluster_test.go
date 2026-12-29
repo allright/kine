@@ -2,7 +2,9 @@ package server_test
 
 import (
 	"errors"
+	"fmt"
 	"slices"
+	"sync"
 	"testing"
 
 	"github.com/k3s-io/kine/pkg/server"
@@ -79,4 +81,37 @@ func TestMemberUpdateBadPeerURLs(t *testing.T) {
 			checkMember(t, kv, clientURL, []string{clientURL})
 		})
 	}
+}
+
+// Members are updated and listed at the same time: every answer holds one of
+// the given sets of addresses, whole. Meant for the race detector.
+func TestMemberUpdateConcurrent(t *testing.T) {
+	kv := server.New(nil, "http", 0, "")
+	const clients, rounds = 4, 100
+
+	var wg sync.WaitGroup
+	for i := range clients {
+		peerURL := fmt.Sprintf("https://10.0.0.%d:2380", i+1)
+		wg.Go(func() {
+			for range rounds {
+				if _, err := kv.MemberUpdate(t.Context(), &etcdserverpb.MemberUpdateRequest{PeerURLs: []string{peerURL, peerURL}}); err != nil {
+					t.Errorf("update: %v", err)
+				}
+			}
+		})
+		wg.Go(func() {
+			for range rounds {
+				resp, err := kv.MemberList(t.Context(), &etcdserverpb.MemberListRequest{})
+				if err != nil {
+					t.Errorf("list: %v", err)
+					continue
+				}
+				urls := resp.Members[0].PeerURLs
+				if len(urls) != 1 && (len(urls) != 2 || urls[0] != urls[1]) {
+					t.Errorf("peer addresses = %q, want those of one update", urls)
+				}
+			}
+		})
+	}
+	wg.Wait()
 }
