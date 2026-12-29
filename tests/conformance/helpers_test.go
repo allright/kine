@@ -2,7 +2,9 @@ package conformance
 
 import (
 	"context"
+	"strconv"
 	"testing"
+	"time"
 
 	"go.etcd.io/etcd/api/v3/mvccpb"
 	clientv3 "go.etcd.io/etcd/client/v3"
@@ -59,4 +61,66 @@ func remove(t testing.TB, c *clientv3.Client, key string) int64 {
 		t.Fatalf("delete %s at revision %d did not succeed", key, modRevision)
 	}
 	return resp.Revision
+}
+
+// compact drops the history before the revision the way kube-apiserver does:
+// it records the revision under its bookkeeping key, then asks for the
+// compaction.
+func compact(t testing.TB, c *clientv3.Client, revision int64) {
+	t.Helper()
+	const bookkeepingKey = "compact_rev_key"
+
+	ctx := requestContext(t)
+	var version int64
+	for {
+		resp, err := c.Txn(ctx).
+			If(clientv3.Compare(clientv3.Version(bookkeepingKey), "=", version)).
+			Then(clientv3.OpPut(bookkeepingKey, strconv.FormatInt(revision, 10))).
+			Else(clientv3.OpGet(bookkeepingKey)).
+			Commit()
+		if err != nil {
+			t.Fatalf("recording the compact revision %d: %v", revision, err)
+		}
+		if resp.Succeeded {
+			break
+		}
+		stored := resp.Responses[0].GetResponseRange().Kvs
+		if len(stored) != 1 || stored[0].Version == version {
+			t.Fatalf("recording the compact revision %d: version %d refused, stored keys %v", revision, version, stored)
+		}
+		version = stored[0].Version
+	}
+	if _, err := c.Compact(ctx, revision); err != nil {
+		t.Fatalf("compacting to revision %d: %v", revision, err)
+	}
+}
+
+// watchEvents hands out the events of a watch one at a time.
+type watchEvents struct {
+	watch   clientv3.WatchChan
+	pending []*clientv3.Event
+}
+
+// next returns the next event, failing the test when the watch ends or
+// nothing comes in time.
+func (w *watchEvents) next(t testing.TB, timeout time.Duration) *clientv3.Event {
+	t.Helper()
+	deadline := time.After(timeout)
+	for len(w.pending) == 0 {
+		select {
+		case resp, open := <-w.watch:
+			if !open {
+				t.Fatalf("watch closed while waiting for an event")
+			}
+			if err := resp.Err(); err != nil {
+				t.Fatalf("watch failed while waiting for an event: %v", err)
+			}
+			w.pending = resp.Events
+		case <-deadline:
+			t.Fatalf("no watch event in %s", timeout)
+		}
+	}
+	event := w.pending[0]
+	w.pending = w.pending[1:]
+	return event
 }
