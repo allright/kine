@@ -1,6 +1,7 @@
 package server
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"time"
@@ -75,6 +76,12 @@ func parseCompare(c *etcdserverpb.Compare) (singleKeyTxn, bool) {
 	case etcdserverpb.Compare_MOD:
 		t.revision = c.GetModRevision()
 	default:
+		return t, false
+	}
+	// kine keeps its own compact revision under the key a client knows: the
+	// put and the delete of a client go to another key, a transaction is
+	// not led there
+	if bytes.Equal(c.Key, compactRevKey) {
 		return t, false
 	}
 	return t, c.Result == etcdserverpb.Compare_EQUAL && len(c.Key) != 0 && len(c.RangeEnd) == 0 && t.revision >= 0
