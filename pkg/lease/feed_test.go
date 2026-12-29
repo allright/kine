@@ -443,3 +443,37 @@ func TestLessorOutlastsStorageOutage(t *testing.T) {
 		}
 	})
 }
+
+// The storage does not answer the list of the reconcile. The lessor gives
+// the request up after 10 seconds and reads the leases again a second
+// later: a lease granted elsewhere meanwhile is taken and ended in its
+// time. A list without a deadline would wait for ever.
+func TestFeedGivesUpSilentStorage(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx := t.Context()
+		inner := newStorage(t)
+		storage := &silent{Backend: inner}
+		lessor := New(unwatched{storage})
+		lessor.jitter = 0
+		go lessor.Run(ctx)
+		synctest.Wait()
+		start := time.Now()
+
+		// the list of the reconcile at 60 s gets no answer
+		sleepUntil(t, start, 30*time.Second)
+		storage.mute.Store(true)
+		sleepUntil(t, start, 65*time.Second)
+		storage.mute.Store(false)
+		foreign := grant(ctx, t, New(inner), 10)
+
+		// given up at 70 s, read again at 71 s; 10 s and the grace period of 2 s
+		sleepUntil(t, start, 83*time.Second-time.Millisecond)
+		if stored(ctx, t, inner, foreign) == nil {
+			t.Fatal("the lease is gone before 83 s")
+		}
+		sleepUntil(t, start, 83*time.Second+time.Millisecond)
+		if stored(ctx, t, inner, foreign) != nil {
+			t.Error("the lease is still there after 83 s: the lessor waits for the list the storage never answered")
+		}
+	})
+}
