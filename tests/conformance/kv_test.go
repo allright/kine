@@ -154,6 +154,21 @@ func TestRangeCountWithLimit(t *testing.T) {
 	})
 }
 
+// All keys of the server are ranged over with a limit of one: only the first
+// key is returned, and more is true.
+func TestRangeAllKeysWithLimit(t *testing.T) {
+	conform(t, func(t testing.TB, c *clientv3.Client) {
+		for _, name := range []string{"b", "a", "c"} {
+			put(t, c, "/conformance/all/"+name, name)
+		}
+
+		resp := checkRange(t, c, "", []string{"/conformance/all/a"}, clientv3.WithPrefix(), clientv3.WithLimit(1))
+		if !resp.More {
+			t.Error("more = false, want true")
+		}
+	})
+}
+
 // A range sorted by create revision is read at an earlier revision: a key
 // deleted since is returned, a key created since is not.
 func TestRangeSortAtRevision(t *testing.T) {
