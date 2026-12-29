@@ -9,6 +9,8 @@ import (
 
 	"github.com/k3s-io/kine/pkg/server"
 	"go.uber.org/goleak"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 )
 
 func TestMain(m *testing.M) {
@@ -149,6 +151,35 @@ func TestRunStopsOnContextCancel(t *testing.T) {
 		synctest.Wait()
 		if err := goleak.Find(before); err != nil {
 			t.Errorf("goroutines left after Run has returned: %v", err)
+		}
+	})
+}
+
+// A lease was ended through another kine and no event of it came: until the
+// reconcile it counts as live, after it its place under the limit of live
+// leases is free.
+func TestReconcileForgetsLeaseEndedUnseen(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx := t.Context()
+		storage := newStorage(t)
+		lessor := New(unwatched{storage})
+		lessor.limit = 1
+		go lessor.Run(ctx)
+		synctest.Wait()
+		start := time.Now()
+
+		id := grant(ctx, t, lessor, 3600)
+		if err := New(storage).Revoke(ctx, id); err != nil {
+			t.Fatalf("revoke through another kine: %v", err)
+		}
+
+		sleepUntil(t, start, time.Minute-time.Millisecond)
+		if _, err := lessor.Grant(ctx, 3600); status.Code(err) != codes.ResourceExhausted {
+			t.Errorf("grant before the reconcile: error %v, want the code ResourceExhausted", err)
+		}
+		sleepUntil(t, start, time.Minute+time.Millisecond)
+		if _, err := lessor.Grant(ctx, 3600); err != nil {
+			t.Errorf("grant after the reconcile: %v", err)
 		}
 	})
 }
