@@ -78,11 +78,16 @@ type expiring struct {
 // renewal, at the revision. The time to live starts anew from now: the
 // lessor counts from the moment it learns of a renewal itself, so a renewal
 // it learns of late only makes the lease live longer. A write it knows
-// already, or an older one, changes nothing.
+// already, an older one, or one from before an end of the lease it has seen,
+// changes nothing.
 func (l *Lessor) observe(id, ttl, revision int64) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	if known := l.leases[id]; known != nil && known.revision >= revision {
+		return
+	}
+	if l.ended[id] > revision {
+		// the record was deleted since: the write is of a lease that has ended
 		return
 	}
 	l.schedule(id, &lease{ttl: ttl, revision: revision}, l.lifetime(id, ttl))
@@ -300,6 +305,9 @@ func (l *Lessor) restart(id, ttl, revision int64) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	if known := l.leases[id]; known != nil && known.revision > revision {
+		return
+	}
+	if l.ended[id] > revision {
 		return
 	}
 	l.schedule(id, &lease{ttl: ttl, revision: revision}, l.lifetime(id, ttl))
