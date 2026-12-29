@@ -564,14 +564,6 @@ func (s *SQLLog) startWatch() (chan server.EventBatch, error) {
 	maxJitter := float64(s.compactIntervalJitter) / 100.0 * float64(s.compactInterval)
 	jitter := time.Duration(rand.Float64()*2*maxJitter - maxJitter)
 
-	// start compaction and polling at the same time to watch starts
-	// at the oldest revision, but compaction doesn't create gaps
-	if s.compactInterval <= 0 {
-		logrus.Debugf("COMPACT disabled; automatic compaction will not occur")
-	} else {
-		go s.compactor(s.compactInterval + jitter)
-	}
-
 	// The poll loop does not start at the current revision: an insert that is
 	// open right now with a lower revision would never be seen as a gap. It
 	// reads the log from the compact revision instead - rows above it are
@@ -580,6 +572,16 @@ func (s *SQLLog) startWatch() (chan server.EventBatch, error) {
 	compactRev, err := s.d.GetCompactRevision(s.ctx)
 	if err != nil {
 		return nil, err
+	}
+
+	// start compaction and polling at the same time to watch starts
+	// at the oldest revision, but compaction doesn't create gaps.
+	// Nothing below can fail: a start that fails is repeated by the next
+	// watch, and would leave one more compactor behind each time.
+	if s.compactInterval <= 0 {
+		logrus.Debugf("COMPACT disabled; automatic compaction will not occur")
+	} else {
+		go s.compactor(s.compactInterval + jitter)
 	}
 
 	// CurrentRevision must not stay behind rows that other kine servers wrote
