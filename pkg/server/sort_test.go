@@ -1,12 +1,36 @@
 package server
 
 import (
+	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"testing"
 
 	"go.etcd.io/etcd/api/v3/etcdserverpb"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 )
+
+// hugeBackend holds the given number of keys in every range and records how
+// many of them were read.
+type hugeBackend struct {
+	Backend
+	keys int64
+	read int64
+}
+
+func (b *hugeBackend) List(_ context.Context, _, _ string, limit, _ int64, _ bool) (int64, []*KeyValue, error) {
+	b.read = b.keys
+	if limit > 0 {
+		b.read = min(b.read, limit)
+	}
+	kvs := make([]*KeyValue, b.read)
+	for i := range kvs {
+		kvs[i] = &KeyValue{Key: fmt.Sprintf("/a/%05d", i), CreateRevision: int64(i + 1)}
+	}
+	return b.keys, kvs, nil
+}
 
 func keyNames(kvs []*KeyValue) []string {
 	names := make([]string, 0, len(kvs))
@@ -111,5 +135,32 @@ func TestRangeUnsupportedSortStillRejected(t *testing.T) {
 // A sorted range over more than 10000 keys is refused with
 // ResourceExhausted instead of being read into memory.
 func TestListSortedRefusesHugeRange(t *testing.T) {
-	t.Skip("TODO: bound the size of a sorted range")
+	tests := []struct {
+		name string
+		keys int64
+		code codes.Code
+	}{
+		{"at the bound", 10000, codes.OK},
+		{"above the bound", 10001, codes.ResourceExhausted},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			backend := &hugeBackend{keys: tt.keys}
+			resp, err := New(backend, "", 0, "").Range(t.Context(), &etcdserverpb.RangeRequest{
+				Key:        []byte("/a/"),
+				RangeEnd:   []byte("/a0"),
+				Limit:      1,
+				SortTarget: etcdserverpb.RangeRequest_CREATE,
+			})
+			if status.Code(err) != tt.code {
+				t.Fatalf("error = %v, want code %s", err, tt.code)
+			}
+			if tt.code == codes.OK && (resp.Count != tt.keys || !resp.More) {
+				t.Errorf("count %d, more %t, want %d and true", resp.Count, resp.More, tt.keys)
+			}
+			if backend.read > 10001 {
+				t.Errorf("read %d keys into memory, want no more than 10001", backend.read)
+			}
+		})
+	}
 }
