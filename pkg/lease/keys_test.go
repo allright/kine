@@ -390,3 +390,38 @@ func TestKeysGoAfterLostAnswerOfOwnDelete(t *testing.T) {
 		wantKeys(ctx, t, inner, false, "after the try that found no record", key)
 	})
 }
+
+// endElsewhere deletes the record of the lease the way another kine does
+// when it ends the lease, and then stops before it deletes the keys.
+func endElsewhere(ctx context.Context, t *testing.T, storage server.Backend, id int64) {
+	t.Helper()
+	if _, _, ended, err := storage.Delete(ctx, recordKey(id), 0); err != nil || !ended {
+		t.Fatalf("ending the lease %d: ended %v, error %v", id, ended, err)
+	}
+}
+
+// Another kine has ended a lease and has not deleted its keys. The lessor
+// gives it the grace period of 2 seconds to do so, and deletes the keys
+// then itself.
+func TestKeysGoWhenLeaseEndedElsewhere(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx := t.Context()
+		storage := newStorage(t)
+		lessor := New(storage)
+		lessor.jitter = 0
+		go lessor.Run(ctx)
+		synctest.Wait()
+		start := time.Now()
+
+		id := grant(ctx, t, lessor, 30)
+		const first, second = "/locks/a", "/locks/b"
+		putUnder(ctx, t, storage, first, id)
+		putUnder(ctx, t, storage, second, id)
+		sleepUntil(t, start, 3*time.Second)
+		endElsewhere(ctx, t, storage, id)
+		sleepUntil(t, start, 5*time.Second-time.Millisecond)
+		wantKeys(ctx, t, storage, true, "in the grace period", first, second)
+		sleepUntil(t, start, 5*time.Second+time.Millisecond)
+		wantKeys(ctx, t, storage, false, "after the grace period", first, second)
+	})
+}
