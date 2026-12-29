@@ -370,7 +370,6 @@ func TestK8sEventExpires(t *testing.T) {
 // A key is rewritten under a new 5 second lease every 2 seconds: in 15
 // seconds it never disappears.
 func TestK8sMasterLeaseRewrite(t *testing.T) {
-	skipKineDataRace(t)
 	conform(t, func(t testing.TB, c *clientv3.Client) {
 		const key = "/registry/masterleases/10.0.0.1"
 		const rewriteEvery = 2 * time.Second
