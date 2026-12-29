@@ -8,7 +8,13 @@ import (
 	"go.etcd.io/etcd/api/v3/etcdserverpb"
 	"go.etcd.io/etcd/api/v3/mvccpb"
 	"go.etcd.io/etcd/api/v3/v3rpc/rpctypes"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 )
+
+// maxDeleteAttempts bounds how often a plain delete of a key that others keep
+// writing is tried.
+const maxDeleteAttempts = 10
 
 func isDelete(txn *etcdserverpb.TxnRequest) (int64, []string, bool, bool, bool) {
 	// compare on mod with optional get on failure
@@ -58,7 +64,7 @@ func (l *LimitedServer) DeleteRange(ctx context.Context, r *etcdserverpb.DeleteR
 		r.Key = compactRevAPI
 	}
 
-	for {
+	for range maxDeleteAttempts {
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
@@ -74,6 +80,7 @@ func (l *LimitedServer) DeleteRange(ctx context.Context, r *etcdserverpb.DeleteR
 		}
 		// the key was written between the read and the delete: try again
 	}
+	return nil, status.Errorf(codes.Unavailable, "etcdserver: key was written during each of %d attempts to delete it", maxDeleteAttempts)
 }
 
 func (l *LimitedServer) delete(ctx context.Context, keys []string, revision int64, prevKV, getOnFailure bool) (*etcdserverpb.TxnResponse, error) {
