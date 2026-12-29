@@ -425,7 +425,6 @@ func (d *Generic) ListCurrent(ctx context.Context, key, end string, limit int64,
 		} else {
 			sql = d.AllCurrentValSQL
 		}
-		sql = sql.WithLimit(limit)
 		return d.query(ctx, sql, includeDeleted)
 	} else if end == "" {
 		if keysOnly {
