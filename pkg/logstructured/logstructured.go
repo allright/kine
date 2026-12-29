@@ -332,6 +332,11 @@ func (l *LogStructured) SettledRevision(ctx context.Context) (int64, error) {
 	return l.log.SettledRevision(ctx)
 }
 
+// StoredRevision returns the highest revision the storage of the log holds now.
+func (l *LogStructured) StoredRevision(ctx context.Context) (int64, error) {
+	return l.log.StoredRevision(ctx)
+}
+
 func (l *LogStructured) DbSize(ctx context.Context) (int64, error) {
 	return l.log.DbSize(ctx)
 }
