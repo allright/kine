@@ -343,7 +343,8 @@ func TestK8sCompact(t *testing.T) {
 }
 
 // A key under a 5 second lease that nobody renews disappears, not earlier
-// than the lease allows, and its watcher sees the delete.
+// than the lease allows, and its watcher sees the delete with the value the
+// key had.
 func TestK8sEventExpires(t *testing.T) {
 	conform(t, func(t testing.TB, c *clientv3.Client) {
 		const key = "/registry/events/default/web.1"
@@ -353,11 +354,14 @@ func TestK8sEventExpires(t *testing.T) {
 		beforeGrant := time.Now()
 		written := putUnderNewLease(ctx, t, c, key, 0)
 
-		events := watchEvents{watch: c.Watch(ctx, key, clientv3.WithRev(written+1))}
+		events := watchEvents{watch: c.Watch(ctx, key, clientv3.WithRev(written+1), clientv3.WithPrevKV())}
 		event := events.next(t, leaseExpiryTimeout)
 		lived := time.Since(beforeGrant)
 		if event.Type != clientv3.EventTypeDelete || string(event.Kv.Key) != key {
 			t.Fatalf("event = %s of %s, want DELETE of %s", event.Type, event.Kv.Key, key)
+		}
+		if previous := event.PrevKv; previous == nil || string(previous.Value) != "value" || previous.ModRevision != written {
+			t.Errorf("delete event has the previous key %v, want value %q at revision %d", previous, "value", written)
 		}
 		if lived < leaseTTL*time.Second {
 			t.Errorf("key lived %s, want at least the %d seconds of its lease", lived, leaseTTL)
