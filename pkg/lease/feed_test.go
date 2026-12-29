@@ -258,9 +258,9 @@ func TestBrokenRecordIsLoggedOnce(t *testing.T) {
 // the settled revision on.
 type lateRow struct {
 	server.Backend
-	settled int64
 
 	mu       sync.Mutex
+	settled  int64
 	late     string
 	lists    int
 	hiddenAt int
@@ -277,7 +277,11 @@ func (s *lateRow) List(ctx context.Context, key, end string, limit, revision int
 	return rev, records, err
 }
 
-func (s *lateRow) SettledRevision(context.Context) (int64, error) { return s.settled, nil }
+func (s *lateRow) SettledRevision(context.Context) (int64, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.settled, nil
+}
 
 func (s *lateRow) WaitSettled(context.Context, int64) error { return nil }
 
