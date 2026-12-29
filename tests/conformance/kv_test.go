@@ -152,6 +152,44 @@ func TestRangeCountWithLimit(t *testing.T) {
 	})
 }
 
+// Three keys created out of the order of their names are filtered by create
+// revision without a sort: the keys left are in the order of their names.
+func TestRangeMaxCreateRevisionUnsorted(t *testing.T) {
+	conform(t, func(t testing.TB, c *clientv3.Client) {
+		const prefix = "/conformance/unsorted/"
+
+		put(t, c, prefix+"c", "first")
+		second := put(t, c, prefix+"a", "second")
+		put(t, c, prefix+"b", "third")
+
+		checkRange(t, c, prefix, []string{prefix + "a", prefix + "c"}, clientv3.WithPrefix(), clientv3.WithMaxCreateRev(second))
+	})
+}
+
+// A single key is read with a filter by create revision: it is returned for
+// its own create revision and left out for a smaller one. The count is 1 in
+// both cases.
+func TestGetMaxCreateRevision(t *testing.T) {
+	conform(t, func(t testing.TB, c *clientv3.Client) {
+		const key = "/conformance/filtered"
+
+		created := put(t, c, key, "one")
+		put(t, c, key, "two")
+
+		for _, tt := range []struct {
+			max  int64
+			want []string
+		}{
+			{created, []string{key}},
+			{created - 1, nil},
+		} {
+			if resp := checkRange(t, c, key, tt.want, clientv3.WithMaxCreateRev(tt.max)); resp.Count != 1 {
+				t.Errorf("up to revision %d: count %d, want 1", tt.max, resp.Count)
+			}
+		}
+	})
+}
+
 // A key is deleted without any condition: the answer says one key was
 // deleted, the key is gone and a watch gets the delete event.
 func TestDeleteSingleKey(t *testing.T) {
