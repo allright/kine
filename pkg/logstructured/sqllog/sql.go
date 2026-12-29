@@ -183,7 +183,8 @@ func (s *SQLLog) compactor(interval time.Duration) {
 // reuse them, and the events of those rows would never be sent.
 // It does not depend on compaction, which may be off. A database found behind
 // is asked again one poll interval later and kine stops on the second answer:
-// later the database would have caught up and the loss gone unnoticed.
+// later the database would have caught up and the loss gone unnoticed. An
+// error is no second answer: the database is asked until it gives one.
 func (s *SQLLog) watchForRollback() {
 	defer s.wg.Done()
 	t := time.NewTicker(rollbackCheckInterval)
@@ -195,16 +196,32 @@ func (s *SQLLog) watchForRollback() {
 			return
 		case <-t.C:
 		}
-		if _, _, behind := s.databaseWentBack(); !behind {
+		if _, _, behind, _ := s.databaseWentBack(); !behind {
 			continue
 		}
+		current, settled, behind, stopped := s.lookAgain()
+		if stopped {
+			return
+		}
+		if behind {
+			logrus.Fatalf("Database revision %d is behind the revision %d already sent to watchers: the database was rolled back", current, settled)
+		}
+	}
+}
+
+// lookAgain asks a database found behind once more, one poll interval later,
+// and again after every poll interval while the database answers with an
+// error. stopped says that the log was stopped before an answer.
+func (s *SQLLog) lookAgain() (current, settled int64, behind, stopped bool) {
+	for {
 		select {
 		case <-s.ctx.Done():
-			return
+			return 0, 0, false, true
 		case <-time.After(s.pollInterval):
 		}
-		if current, settled, behind := s.databaseWentBack(); behind {
-			logrus.Fatalf("Database revision %d is behind the revision %d already sent to watchers: the database was rolled back", current, settled)
+		current, settled, behind, err := s.databaseWentBack()
+		if err == nil {
+			return current, settled, behind, false
 		}
 	}
 }
@@ -213,17 +230,18 @@ func (s *SQLLog) watchForRollback() {
 // database, is below the settled revision. The settled revision is read first:
 // the poll loop moves on while the database answers, and read second it would
 // be ahead of the answer on a healthy database. A single true may still be a
-// lagging answer; the caller acts on two in a row.
-func (s *SQLLog) databaseWentBack() (current, settled int64, behind bool) {
+// lagging answer; the caller acts on two in a row. With an error the
+// database has not answered, and behind is false.
+func (s *SQLLog) databaseWentBack() (current, settled int64, behind bool, err error) {
 	settled = s.settled.current()
-	current, err := s.d.CurrentRevision(s.ctx)
+	current, err = s.d.CurrentRevision(s.ctx)
 	if err != nil || current >= settled {
-		return current, settled, false
+		return current, settled, false, err
 	}
 	// With nothing kept back from compaction the last rows of the log may be
 	// compacted away; a rolled back database has its old compact revision too.
 	compact, err := s.d.GetCompactRevision(s.ctx)
-	return current, settled, err == nil && compact < settled
+	return current, settled, err == nil && compact < settled, err
 }
 
 func (s *SQLLog) compactIter(compactRev, targetCompactRev int64) (int64, int64) {
