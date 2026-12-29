@@ -176,12 +176,73 @@ func TestRevokeUnknownLease(t *testing.T) {
 	})
 }
 
+// unrenewed is a lease that nobody keeps alive.
+type unrenewed struct {
+	id clientv3.LeaseID
+	// asked is the time just before the grant was asked for: the lease has
+	// not started earlier.
+	asked time.Time
+}
+
+const (
+	unrenewedTTL = 2 * time.Second
+	// endProbes leases, asked one every endProbeEvery, cover 15 seconds.
+	endProbes     = 30
+	endProbeEvery = 500 * time.Millisecond
+)
+
+// grantUnrenewed grants the leases of 2 seconds that awaitEnd asks for.
+func grantUnrenewed(t testing.TB, c *clientv3.Client) []unrenewed {
+	t.Helper()
+	leases := make([]unrenewed, endProbes)
+	for i := range leases {
+		ctx, cancel := context.WithTimeout(t.Context(), requestTimeout)
+		leases[i].asked = time.Now()
+		lease, err := c.Grant(ctx, int64(unrenewedTTL/time.Second))
+		cancel()
+		if err != nil {
+			t.Fatalf("lease grant: %v", err)
+		}
+		leases[i].id = lease.ID
+	}
+	return leases
+}
+
+// awaitEnd returns when one of the leases has ended. The only question a
+// client has is a keep alive, and it renews the lease it asks about. So
+// every lease is asked about once: one lease every half a second, for 15
+// seconds. A lease that has ended earlier than its time to live after its
+// grant, and no lease ended in 15 seconds, fail the test.
+func awaitEnd(t testing.TB, c *clientv3.Client, leases []unrenewed) {
+	t.Helper()
+	start := time.Now()
+	for i, lease := range leases {
+		time.Sleep(time.Until(start.Add(time.Duration(i+1) * endProbeEvery)))
+		ctx, cancel := context.WithTimeout(t.Context(), requestTimeout)
+		answer, err := c.KeepAliveOnce(ctx, lease.id)
+		cancel()
+		lived := time.Since(lease.asked)
+		if err == rpctypes.ErrLeaseNotFound {
+			if lived < unrenewedTTL {
+				t.Fatalf("the lease %d has ended %s after its grant, want not earlier than %s", lease.id, lived, unrenewedTTL)
+			}
+			return
+		}
+		if err != nil {
+			t.Fatalf("keep alive of the lease %d: answer %v, error %v", lease.id, answer, err)
+		}
+	}
+	t.Fatalf("no lease has ended in %s, none of them was kept alive", time.Since(start))
+}
+
 // A lease of 2 seconds that nobody keeps alive ends: its keep alive is
 // answered with a time to live of 0 not earlier than 2 seconds and not later
 // than 15 seconds after the grant. The test polls and does not sleep a fixed
 // time: etcd ends a lease some time after its time to live.
 func TestLeaseExpires(t *testing.T) {
-	t.Skip("TODO: not written yet")
+	conform(t, func(t testing.TB, c *clientv3.Client) {
+		awaitEnd(t, c, grantUnrenewed(t, c))
+	})
 }
 
 // Only on kine: a grant that asks for a lease number of its own is refused
