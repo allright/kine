@@ -83,3 +83,38 @@ func TestEventsGoOnWhileKeysAreDeleted(t *testing.T) {
 		wantKeys(ctx, t, inner, false, "after the delete of 5 s", key)
 	})
 }
+
+// Another kine has ended a lease and left its keys, and the storage is
+// down when this lessor looks at them after the grace period. The question
+// about the lease is not dropped until the reconcile, up to a minute
+// later: it is asked again every second, and the keys are deleted with the
+// first answer.
+func TestUnconfirmedKeysAreAskedAboutAgainAfterOutage(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx := t.Context()
+		inner := newStorage(t)
+		storage := &outage{Backend: inner}
+		lessor := New(storage)
+		lessor.jitter = 0
+		go lessor.Run(ctx)
+		synctest.Wait()
+		start := time.Now()
+
+		id := grant(ctx, t, lessor, 300)
+		keys := []string{"/locks/a", "/locks/b"}
+		for _, key := range keys {
+			putUnder(ctx, t, inner, key, id)
+		}
+		sleepUntil(t, start, 4*time.Second)
+		endElsewhere(ctx, t, inner, id)
+		// down over the look at the keys at 6 s, after the grace period
+		sleepUntil(t, start, 5*time.Second)
+		storage.down.Store(true)
+		sleepUntil(t, start, 8*time.Second+500*time.Millisecond)
+		wantKeys(ctx, t, inner, true, "while the storage is down", keys...)
+		storage.down.Store(false)
+		// asked at 6 s, 7 s and 8 s without an answer, and at 9 s
+		sleepUntil(t, start, 9*time.Second+time.Millisecond)
+		wantKeys(ctx, t, inner, false, "a second after the storage is back", keys...)
+	})
+}
