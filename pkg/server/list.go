@@ -87,6 +87,11 @@ func (l *LimitedServer) list(ctx context.Context, r *etcdserverpb.RangeRequest) 
 // listSorted answers a list sorted or filtered by create revision. The backend
 // can do neither, so the limit applies only after both.
 func (l *LimitedServer) listSorted(ctx context.Context, key, end string, revision int64, r *etcdserverpb.RangeRequest) (*RangeResponse, error) {
+	if key == "" && revision != 0 {
+		// the SQL backends take it for a read of one key and return nothing
+		return nil, unsupported("sorted or filtered range of all keys at a revision")
+	}
+
 	currentRev, kvs, err := l.backend.List(ctx, key, end, maxSortedKeys+1, revision, r.KeysOnly)
 	logrus.Tracef("LIST SORTED key=%s, end=%s, revision=%d, currentRev=%d count=%d, limit=%d, keysOnly=%v", key, end, revision, currentRev, len(kvs), r.Limit, r.KeysOnly)
 	if err != nil {
