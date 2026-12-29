@@ -60,6 +60,19 @@ func sentWithin(t *testing.T, events chan server.EventBatch, d time.Duration) []
 	}
 }
 
+// waitSettled calls WaitSettled in the background and returns the channel its
+// result is sent to.
+func waitSettled(t *testing.T, s *SQLLog, rev int64) <-chan error {
+	t.Helper()
+	waiter, ok := any(s).(server.RevisionWaiter)
+	if !ok {
+		t.Fatal("SQLLog does not implement server.RevisionWaiter")
+	}
+	result := make(chan error, 1)
+	go func() { result <- waiter.WaitSettled(t.Context(), rev) }()
+	return result
+}
+
 func wantSent(t *testing.T, got []int64, want ...int64) {
 	t.Helper()
 	if !slices.Equal(got, want) {
@@ -178,7 +191,50 @@ func TestFillErrorIsRetriedNotSkipped(t *testing.T) {
 // WaitSettled(11) waits. When row 10 appears, the events of rows 10 and 11 are
 // sent and neither is lost.
 func TestPollStandsWhileFillHangs(t *testing.T) {
-	t.Skip("TODO: not written yet")
+	synctest.Test(t, func(t *testing.T) {
+		db := fakedb.New(t)
+		db.PutRange(1, 9)
+		var fillTimes []time.Duration
+		db.FillFunc = func(ctx context.Context, _ int64) error {
+			start := time.Now()
+			select {
+			case <-time.After(time.Minute):
+			case <-ctx.Done():
+			}
+			fillTimes = append(fillTimes, time.Since(start))
+			return errFill
+		}
+		s, events := startPoll(t, db)
+		settled := waitSettled(t, s, 11)
+
+		db.Put(11)
+		wantSent(t, sentWithin(t, events, 30*time.Second))
+		if len(fillTimes) < 5 {
+			t.Errorf("Fill called %d times in 30 seconds, want it repeated at least 5 times", len(fillTimes))
+		}
+		for _, d := range fillTimes {
+			if d != 2*time.Second {
+				t.Fatalf("Fill calls lasted %v, want each cut off after 2s", fillTimes)
+			}
+		}
+		select {
+		case err := <-settled:
+			t.Fatalf("WaitSettled(11) returned %v while revision 10 has no row", err)
+		default:
+		}
+
+		db.Put(10)
+		wantSent(t, sentWithin(t, events, 5*time.Second), 10, 11)
+		synctest.Wait()
+		select {
+		case err := <-settled:
+			if err != nil {
+				t.Errorf("WaitSettled(11) returned %v", err)
+			}
+		default:
+			t.Error("WaitSettled(11) still waits after the events of rows 10 and 11 were sent")
+		}
+	})
 }
 
 // TestWaitSettledHonoursContext: the context of WaitSettled expires before
