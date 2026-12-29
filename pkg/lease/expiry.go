@@ -169,7 +169,9 @@ func (l *Lessor) takeDue() (expired []expiring, wait time.Duration, queued bool)
 // end deletes the record of the lease on the condition that it is still at
 // the revision the lessor has seen. A renewal the lessor has not seen, late
 // or lost on its way, has moved the record on: the delete does not go
-// through and the lease gets its whole time to live again.
+// through and the lease gets its whole time to live again. A delete refused
+// with the record still at that revision is tried again: nobody has renewed
+// the lease.
 func (l *Lessor) end(ctx context.Context, e expiring) {
 	revision, record, ended, err := l.storage.Delete(ctx, recordKey(e.id), e.revision)
 	if err != nil {
@@ -181,6 +183,12 @@ func (l *Lessor) end(ctx context.Context, e expiring) {
 	}
 	if ended || record == nil {
 		l.forget(e.id, revision)
+		return
+	}
+	if record.ModRevision == e.revision {
+		// nobody has renewed the lease: the storage has not done the delete
+		logrus.Warnf("Lease %d was not ended though its record is at the revision %d the delete asked for, next try in %s", e.id, e.revision, retryInterval)
+		l.retry(e)
 		return
 	}
 	ttl, err := recordTTL(record)
