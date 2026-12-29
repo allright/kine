@@ -249,7 +249,24 @@ func TestPollStandsWhileFillHangs(t *testing.T) {
 // TestWaitSettledHonoursContext: the context of WaitSettled expires before
 // the revision is settled. It returns the context error and leaves nothing waiting.
 func TestWaitSettledHonoursContext(t *testing.T) {
-	t.Skip("TODO: not written yet")
+	synctest.Test(t, func(t *testing.T) {
+		db := fakedb.New(t)
+		db.PutRange(1, 9)
+		s, _ := startPoll(t, db)
+
+		ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+		defer cancel()
+		start := time.Now()
+		err := s.WaitSettled(ctx, 10)
+		if !errors.Is(err, context.DeadlineExceeded) || time.Since(start) != 3*time.Second {
+			t.Fatalf("WaitSettled(10) returned %v after %v, want the deadline error after 3s", err, time.Since(start))
+		}
+		if err := s.WaitSettled(t.Context(), 9); err != nil {
+			t.Errorf("WaitSettled(9) returned %v, want nil: revision 9 is settled", err)
+		}
+		// Nothing is left waiting: the bubble fails the test if a goroutine
+		// of WaitSettled outlives it.
+	})
 }
 
 // TestInitialPassFillsOldGaps: at start there is a gap below the current
