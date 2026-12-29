@@ -119,7 +119,86 @@ func TestGrantRetriesOnCollision(t *testing.T) {
 // A grant with a time to live of 0, below 0, or of 1<<30 fails with
 // ErrLeaseTTLTooLarge and stores nothing.
 func TestGrantRejectsBadTTL(t *testing.T) {
-	t.Skip("TODO: not written yet")
+	for _, ttl := range []int64{0, -1, 1 << 30} {
+		t.Run(fmt.Sprint(ttl), func(t *testing.T) {
+			ctx := t.Context()
+			storage := newStorage(t)
+
+			id, err := New(storage).Grant(ctx, ttl)
+			if !errors.Is(err, server.ErrLeaseTTLTooLarge) || id != 0 {
+				t.Errorf("grant: lease %d, error %v, want no lease and %v", id, err, server.ErrLeaseTTLTooLarge)
+			}
+			if _, records, err := storage.List(ctx, "/kine/leases/", "/kine/leases0", 0, 0, true); err != nil || len(records) != 0 {
+				t.Errorf("%d lease records stored, error %v, want none", len(records), err)
+			}
+		})
+	}
+}
+
+// The limits of the time to live are granted: 1 second and 1<<30 - 1.
+func TestGrantAcceptsTTLLimits(t *testing.T) {
+	for _, ttl := range []int64{1, 1<<30 - 1} {
+		t.Run(fmt.Sprint(ttl), func(t *testing.T) {
+			ctx := t.Context()
+			storage := newStorage(t)
+
+			id, err := New(storage).Grant(ctx, ttl)
+			if err != nil {
+				t.Fatalf("grant: %v", err)
+			}
+			if record := stored(ctx, t, storage, id); record == nil || string(record.Value) != fmt.Sprint(ttl) {
+				t.Errorf("record of the lease is %v, want the value %d", record, ttl)
+			}
+		})
+	}
+}
+
+// The storage refuses the record with an error of its own: the grant returns
+// it at once and tries no other number.
+func TestGrantReturnsStorageError(t *testing.T) {
+	down := errors.New("storage is down")
+	lessor := New(&failingStorage{Backend: newStorage(t), err: down})
+	tried := 0
+	lessor.newID = func() int64 {
+		tried++
+		return server.FirstLeaseID
+	}
+
+	id, err := lessor.Grant(t.Context(), 60)
+	if !errors.Is(err, down) || id != 0 {
+		t.Errorf("grant: lease %d, error %v, want no lease and %v", id, err, down)
+	}
+	if tried != 1 {
+		t.Errorf("%d numbers were tried, want 1", tried)
+	}
+}
+
+// failingStorage answers every request the lessor makes with its error and
+// counts them.
+type failingStorage struct {
+	server.Backend
+	err      error
+	requests int
+}
+
+func (s *failingStorage) Get(context.Context, string, int64, bool) (int64, *server.KeyValue, error) {
+	s.requests++
+	return 0, nil, s.err
+}
+
+func (s *failingStorage) Create(context.Context, string, []byte, int64) (int64, error) {
+	s.requests++
+	return 0, s.err
+}
+
+func (s *failingStorage) Update(context.Context, string, []byte, int64, int64) (int64, *server.KeyValue, bool, error) {
+	s.requests++
+	return 0, nil, false, s.err
+}
+
+func (s *failingStorage) Delete(context.Context, string, int64) (int64, *server.KeyValue, bool, error) {
+	s.requests++
+	return 0, nil, false, s.err
 }
 
 // The storage answers with an error: Renew returns an error and never a
