@@ -105,6 +105,30 @@ func (l *Lessor) confirmOrphans(ctx context.Context, id int64) {
 	l.deleteKeys(ctx, keys)
 }
 
+// confirmAllOrphans asks the storage about every lease that has keys and is
+// not in the memory of the lessor: a lease the lessor has dropped, could
+// not read, or whose keys it could not delete.
+func (l *Lessor) confirmAllOrphans(ctx context.Context) {
+	for _, id := range l.unknownLeasesOfKeys() {
+		l.confirmOrphans(ctx, id)
+	}
+}
+
+// unknownLeasesOfKeys returns the leases that have keys and are not in the
+// memory of the lessor.
+func (l *Lessor) unknownLeasesOfKeys() []int64 {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	var unknown []int64
+	for id := range l.keys.byLease {
+		if _, known := l.leases[id]; !known {
+			unknown = append(unknown, id)
+		}
+	}
+	slices.Sort(unknown)
+	return unknown
+}
+
 // keysOf returns the keys the lessor has seen under the lease, with the
 // revision each was written at.
 func (l *Lessor) keysOf(id int64) map[string]int64 {

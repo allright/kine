@@ -64,6 +64,7 @@ func (l *Lessor) follow(ctx context.Context) error {
 			if _, err := l.readAll(ctx); err != nil {
 				return err
 			}
+			l.confirmAllOrphans(ctx)
 		case err := <-watch.Errorc:
 			return err
 		case batch, ok := <-watch.Eventc:
