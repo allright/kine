@@ -185,7 +185,7 @@ func (l *Lessor) end(ctx context.Context, e expiring) {
 	}
 	ttl, err := recordTTL(record)
 	if err != nil {
-		logrus.Errorf("Lease %d is not kept any more: %v", e.id, err)
+		l.reportBroken(e.id, record.ModRevision, err)
 		l.forget(e.id, record.ModRevision)
 		return
 	}

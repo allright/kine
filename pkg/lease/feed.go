@@ -106,6 +106,24 @@ func (l *Lessor) forgetMissing(listed map[int64]struct{}, revision int64) {
 			delete(l.granted, id)
 		}
 	}
+	for id := range l.broken {
+		if _, there := listed[id]; !there {
+			delete(l.broken, id)
+		}
+	}
+}
+
+// reportBroken logs a record of a lease that holds no time to live, once
+// for the write of the record at the revision. Such a lease is not ended by
+// the lessor: there is no telling when.
+func (l *Lessor) reportBroken(id, revision int64, err error) {
+	l.mu.Lock()
+	reported := l.broken[id] == revision
+	l.broken[id] = revision
+	l.mu.Unlock()
+	if !reported {
+		logrus.Errorf("Lease %d is not kept: %v", id, err)
+	}
 }
 
 // list returns the records of all leases at one revision, and the revision.
@@ -148,7 +166,7 @@ func (l *Lessor) note(record *server.KeyValue) (id int64, ok bool) {
 	}
 	ttl, err := recordTTL(record)
 	if err != nil {
-		logrus.Errorf("Lease %d is not kept: %v", id, err)
+		l.reportBroken(id, record.ModRevision, err)
 		return id, true
 	}
 	l.observe(id, ttl, record.ModRevision)
