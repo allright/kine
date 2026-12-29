@@ -106,7 +106,22 @@ func TestRangeSortByCreateRevision(t *testing.T) {
 // revision not above that of the second key is the second key, and nothing
 // is returned for a revision below the first one.
 func TestRangeMaxCreateRevision(t *testing.T) {
-	t.Skip("TODO: range filtered by the greatest create revision")
+	conform(t, func(t testing.TB, c *clientv3.Client) {
+		const prefix = "/conformance/waiting/"
+
+		first := put(t, c, prefix+"c", "first")
+		second := put(t, c, prefix+"a", "second")
+		put(t, c, prefix+"b", "third")
+
+		newestUpTo := func(revision int64) []clientv3.OpOption {
+			return append(clientv3.WithLastCreate(), clientv3.WithMaxCreateRev(revision))
+		}
+		resp := checkRange(t, c, prefix, []string{prefix + "a"}, newestUpTo(second)...)
+		if !resp.More || resp.Count != 3 {
+			t.Errorf("up to the second key: more %t, count %d, want true and 3: the filter does not change the count", resp.More, resp.Count)
+		}
+		checkRange(t, c, prefix, nil, newestUpTo(first-1)...)
+	})
 }
 
 // A range of three keys sorted by create revision with a limit of one
