@@ -89,7 +89,54 @@ func TestExpiryIsConditional(t *testing.T) {
 }
 
 // A lease granted by another kine is deleted later than a lease of this one
-// with the same time to live, by the grace period.
+// with the same time to live, by the grace period: a tenth of the time to
+// live and not less than 2 seconds, and what the lessor has drawn at its
+// start on top.
 func TestForeignLeaseWaitsGrace(t *testing.T) {
-	t.Skip("TODO: not written yet")
+	const drawn = 300 * time.Millisecond
+
+	for _, test := range []struct {
+		name  string
+		ttl   int64
+		grace time.Duration
+	}{
+		{name: "a tenth of a long time to live", ttl: 60, grace: 6*time.Second + drawn},
+		{name: "2 seconds for a short time to live", ttl: 5, grace: 2*time.Second + drawn},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				ctx := t.Context()
+				storage := newStorage(t)
+				// the granter does not run: it is gone
+				granter, lessor := New(storage), New(storage)
+				lessor.jitter = drawn
+				leases := map[string]int64{"granted elsewhere before the start": grant(ctx, t, granter, test.ttl)}
+				go lessor.Run(ctx)
+				synctest.Wait()
+				start := time.Now()
+				leases["granted elsewhere after the start"] = grant(ctx, t, granter, test.ttl)
+				own := grant(ctx, t, lessor, test.ttl)
+				ttl := time.Duration(test.ttl) * time.Second
+
+				sleepUntil(t, start, ttl+time.Millisecond)
+				if stored(ctx, t, storage, own) != nil {
+					t.Errorf("the lease of the lessor itself is still there after its time to live")
+				}
+				for _, at := range []struct {
+					after time.Duration
+					there bool
+				}{
+					{after: ttl + test.grace - time.Millisecond, there: true},
+					{after: ttl + test.grace + time.Millisecond, there: false},
+				} {
+					sleepUntil(t, start, at.after)
+					for name, id := range leases {
+						if there := stored(ctx, t, storage, id) != nil; there != at.there {
+							t.Errorf("the lease %s: there %v after %s, want %v", name, there, at.after, at.there)
+						}
+					}
+				}
+			})
+		})
+	}
 }
