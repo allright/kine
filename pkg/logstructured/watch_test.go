@@ -18,13 +18,6 @@ import (
 
 var errFill = errors.New("fill failed")
 
-// watchStartPending is why the tests of a watch that starts at the settled
-// revision are skipped: with that start, opening a watch waits for the poll
-// loop to read the log, and TestPollAdvancesCurrentRev of the sqlite driver
-// opens its watch while it holds the first query of the poll loop back. The
-// start is taken out again until it is decided which of the two gives way.
-const watchStartPending = "TODO: the start of a watch at the settled revision is taken out, it hangs TestPollAdvancesCurrentRev"
-
 // startLog starts a SQL log over db; its poll loop starts with the first watch.
 func startLog(t *testing.T, db *fakedb.DB) (*LogStructured, *sqllog.SQLLog) {
 	t.Helper()
@@ -98,7 +91,6 @@ func standOnGap(t *testing.T, db *fakedb.DB, last int64) *LogStructured {
 // revision is not committed yet. Its event arrives.
 // Every event from the start revision arrives exactly once, in order.
 func TestWatchStartSeesLateCommit(t *testing.T) {
-	t.Skip(watchStartPending)
 	synctest.Test(t, func(t *testing.T) {
 		db := fakedb.New(t)
 		l := standOnGap(t, db, 11)
@@ -115,7 +107,6 @@ func TestWatchStartSeesLateCommit(t *testing.T) {
 // 11-60 are visible, a watch is opened from revision 30. After row 10 appears the
 // events 30-60 arrive, each once.
 func TestWatchOpenedWhilePollStandsOnGap(t *testing.T) {
-	t.Skip(watchStartPending)
 	synctest.Test(t, func(t *testing.T) {
 		db := fakedb.New(t)
 		l := standOnGap(t, db, 60)
@@ -132,7 +123,6 @@ func TestWatchOpenedWhilePollStandsOnGap(t *testing.T) {
 // from a revision inside the tail. It opens only when the pass has ended.
 // Every event from the start revision arrives exactly once, in order.
 func TestWatchOpenedDuringInitialPass(t *testing.T) {
-	t.Skip(watchStartPending)
 	synctest.Test(t, func(t *testing.T) {
 		db := fakedb.New(t)
 		db.PutRange(6, 19)
@@ -175,26 +165,35 @@ func TestWatchOpenedDuringInitialPass(t *testing.T) {
 	})
 }
 
-// TestWatchFromZeroStartsAtSettledRevision: a watch without a start revision.
-// Its first event is the one after the settled revision.
-func TestWatchFromZeroStartsAtSettledRevision(t *testing.T) {
-	t.Skip(watchStartPending)
+// TestWatchFromZeroDoesNotWaitAndStartsAtCurrentRevision: a watch without a
+// start revision. It opens without waiting for the initial pass or for a gap,
+// and only the events above the current revision arrive, in order.
+func TestWatchFromZeroDoesNotWaitAndStartsAtCurrentRevision(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		db := fakedb.New(t)
-		l := standOnGap(t, db, 11)
-		// A write through this server makes revision 12 its current one.
-		if rev, err := l.log.Append(t.Context(), &server.Event{KV: &server.KeyValue{Key: fakedb.Key(12)}}); err != nil || rev != 12 {
-			t.Fatalf("append returned revision %d, %v; want 12", rev, err)
+		db.PutRange(6, 19)
+		db.PutRange(21, 40)
+		db.CompactTo(5)
+		db.FillFunc = func(context.Context, int64) error { return errFill }
+		l, _ := startLog(t, db)
+
+		opened := openWatch(t, l, 0)
+		synctest.Wait()
+		var wr server.WatchResult
+		select {
+		case wr = <-opened:
+		default:
+			t.Fatal("the watch waits while the initial pass stands on revision 20")
+		}
+		if wr.CurrentRevision != 40 {
+			t.Errorf("the watch opened at revision %d, want 40, the current revision", wr.CurrentRevision)
 		}
 
-		wr := <-openWatch(t, l, 0)
-		if wr.CurrentRevision != 9 {
-			t.Errorf("the watch opened at revision %d, want 9, the settled revision", wr.CurrentRevision)
-		}
+		db.Put(41, 42)
 		wantReceived(t, receivedWithin(t, wr, 5*time.Second), 1, 0)
 
-		db.Put(10)
-		wantReceived(t, receivedWithin(t, wr, 5*time.Second), 10, 12)
+		db.Put(20)
+		wantReceived(t, receivedWithin(t, wr, 5*time.Second), 41, 42)
 	})
 }
 
