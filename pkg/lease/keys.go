@@ -136,7 +136,7 @@ func underLease(page []*server.KeyValue) []*server.KeyValue {
 // track takes note of an event of a key that is not the record of a lease.
 // A key written under a lease the lessor does not know is not deleted for
 // that: the lessor may have missed the lease, so it asks the storage.
-func (l *Lessor) track(ctx context.Context, event *server.Event) {
+func (l *Lessor) track(event *server.Event) {
 	kv := event.KV
 	if event.Delete {
 		l.release(kv.Key, kv.ModRevision)
@@ -147,43 +147,44 @@ func (l *Lessor) track(ctx context.Context, event *server.Event) {
 	_, known := l.leases[kv.Lease]
 	l.mu.Unlock()
 	if !known && !server.IsLegacyLease(kv.Lease) {
-		l.confirmOrphans(ctx, kv.Lease)
+		// not here: the read and the deletes would hold up the events
+		l.confirmLater(kv.Lease)
 	}
 }
 
 // confirmOrphans reads the record of a lease that is not in the memory of
 // the lessor and has keys. The read is made after the keys were seen: a
 // lease that is in the storage was only missed, it is taken with its whole
-// time to live and its keys stay. With no record the lease has ended, and
-// the keys seen before the read are deleted. A failed read leaves them.
-func (l *Lessor) confirmOrphans(ctx context.Context, id int64) {
+// time to live and its keys stay. With no record, or with a record the
+// lessor has seen deleted since, the lease has ended, and the keys seen
+// before the read are deleted. A failed read leaves them. It tells whether
+// the storage has answered.
+func (l *Lessor) confirmOrphans(ctx context.Context, id int64) (answered bool) {
 	keys := l.keysOf(id)
 	if len(keys) == 0 {
-		return
+		return true
 	}
 	request, cancel := withDeadline(ctx)
 	_, record, err := l.storage.Get(request, recordKey(id), 0, false)
 	cancel()
 	if err != nil {
-		if ctx.Err() == nil {
-			logrus.Warnf("Lease %d of a key was not read, its keys are left until the next reconcile: %v", id, err)
-		}
-		return
+		l.storageFailed(ctx, err)
+		return false
 	}
-	if record != nil {
+	l.storageAnswered()
+	if record != nil && !l.endedSince(id, record.ModRevision) {
 		l.note(record)
-		return
+		return true
 	}
-	l.deleteKeys(ctx, keys)
+	// no record, or one the lessor has seen deleted after the read
+	return l.deleteKeys(ctx, keys)
 }
 
-// confirmAllOrphans asks the storage about every lease that has keys and is
-// not in the memory of the lessor: a lease the lessor has dropped, could
-// not read, or whose keys it could not delete.
-func (l *Lessor) confirmAllOrphans(ctx context.Context) {
-	for _, id := range l.unknownLeasesOfKeys() {
-		l.confirmOrphans(ctx, id)
-	}
+// confirmAllOrphans has the storage asked about every lease that has keys
+// and is not in the memory of the lessor: a lease the lessor has dropped,
+// could not read, or whose keys it could not delete.
+func (l *Lessor) confirmAllOrphans() {
+	l.confirmLater(l.unknownLeasesOfKeys()...)
 }
 
 // unknownLeasesOfKeys returns the leases that have keys and are not in the
@@ -214,25 +215,33 @@ func (l *Lessor) keysOf(id int64) map[string]int64 {
 // key written again since, under another lease or under none, stays. A key
 // the storage did not delete stays in the memory: it is tried again when
 // the lessor looks at what is left of the lease, after the grace period and
-// at every reconcile.
-func (l *Lessor) deleteKeys(ctx context.Context, keys map[string]int64) {
+// at every reconcile. After keyFailuresInRow failures in a row the storage
+// is down: the rest of the keys is left the same way, and the answer is
+// false.
+func (l *Lessor) deleteKeys(ctx context.Context, keys map[string]int64) (answered bool) {
+	failures := 0
 	for _, key := range slices.Sorted(maps.Keys(keys)) {
 		revision := keys[key]
 		request, cancel := withDeadline(ctx)
 		_, current, deleted, err := l.storage.Delete(request, key, revision)
 		cancel()
 		if err != nil {
-			if ctx.Err() == nil {
-				logrus.Warnf("Key %s of an ended lease was not deleted, it is tried again: %v", key, err)
+			l.storageFailed(ctx, err)
+			failures++
+			if failures == keyFailuresInRow {
+				return false
 			}
 			continue
 		}
+		failures = 0
+		l.storageAnswered()
 		if !deleted && current != nil && current.ModRevision == revision {
 			logrus.Warnf("Key %s of an ended lease was not deleted though it is at the revision %d the delete asked for, it is tried again", key, revision)
 			continue
 		}
 		l.release(key, revision)
 	}
+	return true
 }
 
 // release drops the key the lease has held at the revision, unless the

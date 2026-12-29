@@ -3,6 +3,7 @@ package lease
 import (
 	"context"
 	"errors"
+	"fmt"
 	"time"
 
 	"github.com/k3s-io/kine/pkg/server"
@@ -31,7 +32,7 @@ func (l *Lessor) runFeed(ctx context.Context) {
 		if ctx.Err() != nil {
 			return
 		}
-		logrus.Warnf("Lease feed stopped, the leases are read again in %s: %v", retryInterval, err)
+		l.storageFailed(ctx, fmt.Errorf("the feed of the leases has stopped, the leases are read again: %w", err))
 		select {
 		case <-ctx.Done():
 			return
@@ -56,7 +57,9 @@ func (l *Lessor) follow(ctx context.Context) error {
 		return err
 	}
 	revision = min(revision, keysRevision)
-	l.confirmAllOrphans(ctx)
+	l.confirmAllOrphans()
+	// the lists have every key and lease written up to the revision
+	l.advance(revision)
 
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
@@ -74,7 +77,7 @@ func (l *Lessor) follow(ctx context.Context) error {
 			if _, err := l.readAll(ctx); err != nil {
 				return err
 			}
-			l.confirmAllOrphans(ctx)
+			l.confirmAllOrphans()
 		case err := <-watch.Errorc:
 			return err
 		case batch, ok := <-watch.Eventc:
@@ -82,8 +85,9 @@ func (l *Lessor) follow(ctx context.Context) error {
 				return errWatchClosed
 			}
 			for _, event := range batch.Events {
-				l.apply(ctx, event)
+				l.apply(event)
 			}
+			l.advance(lastRevision(batch))
 		}
 	}
 }
@@ -108,6 +112,7 @@ func (l *Lessor) readAll(ctx context.Context) (int64, error) {
 	if err != nil {
 		return 0, err
 	}
+	l.storageAnswered()
 	if isSettled {
 		revision = min(revision, settled)
 	}
@@ -146,6 +151,14 @@ func (l *Lessor) forgetMissing(listed map[int64]struct{}, revision int64) {
 			delete(l.granted, id)
 		}
 	}
+	for id, ended := range l.ended {
+		// ended before the reconcile before this one: a read made before
+		// that delete has been answered since
+		if ended <= l.reconciled {
+			delete(l.ended, id)
+		}
+	}
+	l.reconciled = revision
 	for id := range l.broken {
 		if _, there := listed[id]; !there {
 			delete(l.broken, id)
@@ -190,17 +203,17 @@ func (l *Lessor) listPage(ctx context.Context, from string, revision int64) (int
 
 // apply takes note of an event of the storage: of the record of a lease,
 // or of a key that may be under a lease.
-func (l *Lessor) apply(ctx context.Context, event *server.Event) {
+func (l *Lessor) apply(event *server.Event) {
 	if event.KV == nil {
 		return
 	}
 	id, ok := recordID(event.KV.Key)
 	if !ok {
-		l.track(ctx, event)
+		l.track(event)
 		return
 	}
 	if event.Delete {
-		l.forget(id, event.KV.ModRevision)
+		l.gone(id, event.KV.ModRevision)
 		l.orphan(id)
 		return
 	}
@@ -221,4 +234,66 @@ func (l *Lessor) note(record *server.KeyValue) (id int64, ok bool) {
 	}
 	l.observe(id, ttl, record.ModRevision)
 	return id, true
+}
+
+// revisionWait is a caller that waits until the lessor has taken note of
+// the writes up to the revision.
+type revisionWait struct {
+	revision int64
+	reached  chan struct{}
+}
+
+// lastRevision returns the revision of the last event of the batch, 0 for a
+// batch without events.
+func lastRevision(batch server.EventBatch) int64 {
+	if len(batch.Events) == 0 {
+		return 0
+	}
+	last := batch.Events[len(batch.Events)-1]
+	if last == nil || last.KV == nil {
+		return 0
+	}
+	return last.KV.ModRevision
+}
+
+// advance takes note that the lessor has every write up to the revision,
+// and lets go the callers that have waited for it.
+func (l *Lessor) advance(revision int64) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if revision <= l.applied {
+		return
+	}
+	l.applied = revision
+	waiting := l.waits[:0]
+	for _, wait := range l.waits {
+		if wait.revision <= revision {
+			close(wait.reached)
+			continue
+		}
+		waiting = append(waiting, wait)
+	}
+	clear(l.waits[len(waiting):])
+	l.waits = waiting
+}
+
+// waitApplied returns when the lessor has taken note of the writes up to
+// the revision: of every key written under a lease before the lease was
+// ended at that revision. A lessor that is not run gets no events and has
+// nothing to wait for. The only error is the one of the context.
+func (l *Lessor) waitApplied(ctx context.Context, revision int64) error {
+	l.mu.Lock()
+	if !l.following || l.applied >= revision {
+		l.mu.Unlock()
+		return nil
+	}
+	wait := revisionWait{revision: revision, reached: make(chan struct{})}
+	l.waits = append(l.waits, wait)
+	l.mu.Unlock()
+	select {
+	case <-wait.reached:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
 }

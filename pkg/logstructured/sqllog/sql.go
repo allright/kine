@@ -28,9 +28,20 @@ const minCompactBatchSize = 100
 // a hung connection is given up and a row that appeared meanwhile is seen.
 const fillTimeout = 2 * time.Second
 
+// gapWarnAfter is how long the poll loop stands on a missing revision before
+// the log says so, gapWarnInterval how often it says so again.
+const (
+	gapWarnAfter    = 10 * time.Second
+	gapWarnInterval = time.Minute
+)
+
 // rollbackCheckInterval is how often the highest revision of the database is
 // compared with the settled revision.
 const rollbackCheckInterval = 5 * time.Second
+
+// rollbackCheckTimeout is how long one look of that check waits for the two
+// answers of the database.
+const rollbackCheckTimeout = 5 * time.Second
 
 type SQLLog struct {
 	sync.RWMutex
@@ -176,7 +187,8 @@ func (s *SQLLog) compactor(interval time.Duration) {
 // reuse them, and the events of those rows would never be sent.
 // It does not depend on compaction, which may be off. A database found behind
 // is asked again one poll interval later and kine stops on the second answer:
-// later the database would have caught up and the loss gone unnoticed.
+// later the database would have caught up and the loss gone unnoticed. An
+// error is no second answer: the database is asked until it gives one.
 func (s *SQLLog) watchForRollback() {
 	defer s.wg.Done()
 	t := time.NewTicker(rollbackCheckInterval)
@@ -188,16 +200,32 @@ func (s *SQLLog) watchForRollback() {
 			return
 		case <-t.C:
 		}
-		if _, _, behind := s.databaseWentBack(); !behind {
+		if _, _, behind, _ := s.databaseWentBack(); !behind {
 			continue
 		}
+		current, settled, behind, stopped := s.lookAgain()
+		if stopped {
+			return
+		}
+		if behind {
+			logrus.Fatalf("Database revision %d is behind the revision %d already sent to watchers: the database was rolled back", current, settled)
+		}
+	}
+}
+
+// lookAgain asks a database found behind once more, one poll interval later,
+// and again after every poll interval while the database answers with an
+// error. stopped says that the log was stopped before an answer.
+func (s *SQLLog) lookAgain() (current, settled int64, behind, stopped bool) {
+	for {
 		select {
 		case <-s.ctx.Done():
-			return
+			return 0, 0, false, true
 		case <-time.After(s.pollInterval):
 		}
-		if current, settled, behind := s.databaseWentBack(); behind {
-			logrus.Fatalf("Database revision %d is behind the revision %d already sent to watchers: the database was rolled back", current, settled)
+		current, settled, behind, err := s.databaseWentBack()
+		if err == nil {
+			return current, settled, behind, false
 		}
 	}
 }
@@ -206,17 +234,21 @@ func (s *SQLLog) watchForRollback() {
 // database, is below the settled revision. The settled revision is read first:
 // the poll loop moves on while the database answers, and read second it would
 // be ahead of the answer on a healthy database. A single true may still be a
-// lagging answer; the caller acts on two in a row.
-func (s *SQLLog) databaseWentBack() (current, settled int64, behind bool) {
+// lagging answer; the caller acts on two in a row. With an error the
+// database has not answered, and behind is false.
+func (s *SQLLog) databaseWentBack() (current, settled int64, behind bool, err error) {
+	// A database that does not answer at all must not stop the check.
+	ctx, cancel := context.WithTimeout(s.ctx, rollbackCheckTimeout)
+	defer cancel()
 	settled = s.settled.current()
-	current, err := s.d.CurrentRevision(s.ctx)
+	current, err = s.d.CurrentRevision(ctx)
 	if err != nil || current >= settled {
-		return current, settled, false
+		return current, settled, false, err
 	}
 	// With nothing kept back from compaction the last rows of the log may be
 	// compacted away; a rolled back database has its old compact revision too.
-	compact, err := s.d.GetCompactRevision(s.ctx)
-	return current, settled, err == nil && compact < settled
+	compact, err := s.d.GetCompactRevision(ctx)
+	return current, settled, err == nil && compact < settled, err
 }
 
 func (s *SQLLog) compactIter(compactRev, targetCompactRev int64) (int64, int64) {
@@ -640,6 +672,10 @@ type pollPosition struct {
 	revision int64
 	// skip is the missing revision the loop has met once and not filled yet.
 	skip int64
+	// skipSince is when the loop met skip; skipWarned is when the log last
+	// said that the loop stands on it, zero if it has not.
+	skipSince  time.Time
+	skipWarned time.Time
 	// passEnd is the revision that was current when the loop started.
 	passEnd int64
 	// passStart and started are where and when the loop started; passed is
@@ -801,7 +837,7 @@ func (s *SQLLog) closeGap(pos *pollPosition, next int64) error {
 	if pos.skip != next {
 		// This is the first time we have encountered this missing revision, so
 		// trigger a quick retry for simple out of order events
-		pos.skip = next
+		pos.skip, pos.skipSince, pos.skipWarned = next, time.Now(), time.Time{}
 		select {
 		case s.notify <- next:
 		default:
@@ -816,6 +852,7 @@ func (s *SQLLog) closeGap(pos *pollPosition, next int64) error {
 	}
 	if err := s.fill(next); err != nil {
 		logrus.Tracef("FILL FAILED, revision=%d, err=%v", next, err)
+		warnStanding(pos, err)
 		return err
 	}
 	logrus.Tracef("FILL, revision=%d", next)
@@ -824,6 +861,21 @@ func (s *SQLLog) closeGap(pos *pollPosition, next int64) error {
 	default:
 	}
 	return nil
+}
+
+// warnStanding says in the log that the poll loop stands on a missing
+// revision it cannot fill: after gapWarnAfter, and again every
+// gapWarnInterval, not at every poll.
+func warnStanding(pos *pollPosition, fillErr error) {
+	stood := time.Since(pos.skipSince)
+	if stood < gapWarnAfter {
+		return
+	}
+	if !pos.skipWarned.IsZero() && time.Since(pos.skipWarned) < gapWarnInterval {
+		return
+	}
+	pos.skipWarned = time.Now()
+	logrus.Warnf("POLL has stood on the missing revision %d for %s: no event above it is sent and compaction is held at it; last error of the fill: %v", pos.skip, stood.Round(time.Second), fillErr)
 }
 
 // passCompacted is called when the initial pass finds no row above its position
