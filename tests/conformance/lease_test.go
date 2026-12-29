@@ -66,7 +66,41 @@ func TestKeepAliveExtends(t *testing.T) {
 // The keep alive of a lease that was never granted is answered with a time
 // to live of 0, and the client closes its keep alive channel.
 func TestKeepAliveUnknownLeaseReturnsZeroTTL(t *testing.T) {
-	t.Skip("TODO: not written yet")
+	conform(t, func(t testing.TB, c *clientv3.Client) {
+		ctx := requestContext(t)
+		leases := etcdserverpb.NewLeaseClient(c.ActiveConnection())
+
+		// 60 is what kine used to give for a lease of 60 seconds
+		for _, id := range []int64{60, 1<<30 + 12345} {
+			alive, err := leases.LeaseKeepAlive(ctx)
+			if err != nil {
+				t.Fatalf("keep alive: %v", err)
+			}
+			if err := alive.Send(&etcdserverpb.LeaseKeepAliveRequest{ID: id}); err != nil {
+				t.Fatalf("keep alive of the lease %d: %v", id, err)
+			}
+			answer, err := alive.Recv()
+			if err != nil {
+				t.Fatalf("keep alive of the lease %d: %v", id, err)
+			}
+			if answer.ID != id || answer.TTL != 0 {
+				t.Errorf("keep alive of the lease %d: lease %d with a time to live of %d, want the lease %d with 0", id, answer.ID, answer.TTL, id)
+			}
+
+			kept, err := c.KeepAlive(ctx, clientv3.LeaseID(id))
+			if err != nil {
+				t.Fatalf("keep alive of the lease %d by the client: %v", id, err)
+			}
+			select {
+			case answer, open := <-kept:
+				if open {
+					t.Errorf("client got the keep alive answer %v of the lease %d, want its channel closed", answer, id)
+				}
+			case <-ctx.Done():
+				t.Errorf("client did not close the keep alive channel of the lease %d", id)
+			}
+		}
+	})
 }
 
 // The revoke of a lease that was never granted, and the second revoke of a
