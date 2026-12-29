@@ -348,3 +348,45 @@ func TestKeysGoWhenLeaseEndsHere(t *testing.T) {
 		wantKeys(ctx, t, storage, false, "right after the end of the lease", first, second)
 	})
 }
+
+// lostAnswer is a storage that deletes the record of a lease once and
+// answers with an error: the answer was lost on its way.
+type lostAnswer struct {
+	server.Backend
+	lost bool
+}
+
+func (s *lostAnswer) Delete(ctx context.Context, key string, revision int64) (int64, *server.KeyValue, bool, error) {
+	current, record, deleted, err := s.Backend.Delete(ctx, key, revision)
+	if deleted && !s.lost && strings.HasPrefix(key, recordPrefix) {
+		s.lost = true
+		return 0, nil, false, errDown
+	}
+	return current, record, deleted, err
+}
+
+// The lessor has ended a lease and has lost the answer of the storage, and
+// the event of it too. At the next try there is no record: the lease was
+// ended, by this very delete, and its keys are deleted then.
+func TestKeysGoAfterLostAnswerOfOwnDelete(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx := t.Context()
+		inner := newStorage(t)
+		lessor := New(leaseBlind{&lostAnswer{Backend: inner}})
+		go lessor.Run(ctx)
+		synctest.Wait()
+		start := time.Now()
+
+		id := grant(ctx, t, lessor, 10)
+		const key = "/locks/a"
+		putUnder(ctx, t, inner, key, id)
+		sleepUntil(t, start, 10*time.Second+time.Millisecond)
+		if stored(ctx, t, inner, id) != nil {
+			t.Fatal("the lease is still there after 10 s: the storage has not done the delete")
+		}
+		wantKeys(ctx, t, inner, true, "after the lost answer", key)
+		// the next try comes a second after the error
+		sleepUntil(t, start, 11*time.Second+time.Millisecond)
+		wantKeys(ctx, t, inner, false, "after the try that found no record", key)
+	})
+}
