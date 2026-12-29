@@ -306,8 +306,8 @@ func TestCutDatabaseForAll(t *testing.T) {
 const longRunEnv = "KINE_HA_LONG"
 
 // Four clients, two at each kine, take the lock in turns for two minutes,
-// and every few seconds one of them is killed, whether it holds the lock or
-// waits for it: the journal never has two holders, every client has held
+// and every few seconds one of them is killed, in turns one at random and
+// the one that has just got the lock: the journal never has two holders, every client has held
 // the lock, and some were killed with the lock in their hands.
 func TestTwoContendersLongRun(t *testing.T) {
 	duration, wantHolds := 2*time.Minute, 3
@@ -339,8 +339,17 @@ func TestTwoContendersLongRun(t *testing.T) {
 			}
 		})
 	}
+	// every second kill goes to the client that takes the lock next: the
+	// lock is in somebody's hands for a small part of the time only, and a
+	// kill at random seldom finds a holder
 	random := rand.New(rand.NewPCG(seed, uint64(len(contenders))))
-	for sleep(ctx, time.Duration(1000+random.IntN(3000))*time.Millisecond) {
+	for kills := 0; sleep(ctx, time.Duration(1000+random.IntN(3000))*time.Millisecond); kills++ {
+		if kills%2 == 1 {
+			if holder := s.nextHolder(ctx); holder != nil {
+				holder.kill()
+			}
+			continue
+		}
 		c := contenders[random.IntN(len(contenders))]
 		c.mu.Lock()
 		current := c.current

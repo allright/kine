@@ -620,3 +620,34 @@ func (s *stand) said(a *attempt, k kind) (event, bool) {
 	}
 	return event{}, false
 }
+
+// nextHolder returns the attempt that takes the lock next, or nil when the
+// context is done before that.
+func (s *stand) nextHolder(ctx context.Context) *attempt {
+	events, changed := s.journal.read()
+	for seen := len(events); ; seen = len(events) {
+		select {
+		case <-changed:
+		case <-ctx.Done():
+			return nil
+		}
+		events, changed = s.journal.read()
+		for _, e := range events[seen:] {
+			if e.kind != acquired {
+				continue
+			}
+			return s.attemptOf(e.who)
+		}
+	}
+}
+
+func (s *stand) attemptOf(who string) *attempt {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, a := range s.attempts {
+		if a.who == who {
+			return a
+		}
+	}
+	return nil
+}
