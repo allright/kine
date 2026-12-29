@@ -5,6 +5,8 @@ import (
 	"sort"
 	"testing"
 	"time"
+
+	"github.com/google/go-cmp/cmp"
 )
 
 // hold is the time one attempt of a client took the lock for its own.
@@ -63,16 +65,114 @@ func at(ms int) time.Time {
 	return time.Unix(1000, 0).Add(time.Duration(ms) * time.Millisecond)
 }
 
-func TestCheckerFindsTwoHolders(t *testing.T) {
-	overlapping := []event{
-		{at: at(0), who: "a#1", kind: acquired, rev: 5},
-		{at: at(100), who: "b#1", kind: acquired, rev: 7},
-		{at: at(150), who: "a#1", kind: released},
-		{at: at(300), who: "b#1", kind: released},
+func TestChecker(t *testing.T) {
+	tests := []struct {
+		name    string
+		journal []event
+		want    []string
+	}{
+		{name: "an empty journal"},
+		{
+			name: "one after another",
+			journal: []event{
+				{at: at(0), who: "a#1", kind: acquired, rev: 5},
+				{at: at(100), who: "a#1", kind: released},
+				{at: at(100), who: "b#1", kind: acquired, rev: 7},
+				{at: at(200), who: "b#1", kind: released},
+			},
+		},
+		{
+			name: "two holders for 50 ms",
+			journal: []event{
+				{at: at(0), who: "a#1", kind: acquired, rev: 5},
+				{at: at(100), who: "b#1", kind: acquired, rev: 7},
+				{at: at(150), who: "a#1", kind: released},
+				{at: at(300), who: "b#1", kind: released},
+			},
+			want: []string{"b#1 held the lock from +100ms while a#1 held it from +0s to +150ms"},
+		},
+		{
+			name: "the first never gave the lock up",
+			journal: []event{
+				{at: at(0), who: "a#1", kind: acquired, rev: 5},
+				{at: at(100), who: "b#1", kind: acquired, rev: 7},
+				{at: at(300), who: "b#1", kind: released},
+			},
+			want: []string{"b#1 held the lock from +100ms while a#1 held it from +0s and has not given it up"},
+		},
+		{
+			name: "a lost and a killed holder have given the lock up",
+			journal: []event{
+				{at: at(0), who: "a#1", kind: acquired, rev: 5},
+				{at: at(100), who: "a#1", kind: lost},
+				{at: at(110), who: "b#1", kind: acquired, rev: 7},
+				{at: at(200), who: "b#1", kind: killed},
+				{at: at(210), who: "a#2", kind: acquired, rev: 9},
+			},
+		},
+		{
+			name: "what follows the end of a hold does not move it",
+			journal: []event{
+				{at: at(0), who: "a#1", kind: acquired, rev: 5},
+				{at: at(100), who: "a#1", kind: released},
+				{at: at(120), who: "b#1", kind: acquired, rev: 7},
+				{at: at(150), who: "a#1", kind: killed},
+				{at: at(200), who: "b#1", kind: released},
+			},
+		},
+		{
+			name: "a short hold inside a long one, and one more after the short",
+			journal: []event{
+				{at: at(0), who: "a#1", kind: acquired, rev: 5},
+				{at: at(100), who: "b#1", kind: acquired, rev: 7},
+				{at: at(150), who: "b#1", kind: released},
+				{at: at(200), who: "c#1", kind: acquired, rev: 9},
+				{at: at(250), who: "c#1", kind: released},
+				{at: at(300), who: "a#1", kind: released},
+			},
+			want: []string{
+				"b#1 held the lock from +100ms while a#1 held it from +0s to +300ms",
+				"c#1 held the lock from +200ms while a#1 held it from +0s to +300ms",
+			},
+		},
+		{
+			name: "the holds are taken by their time, not by their place in the journal",
+			journal: []event{
+				{at: at(100), who: "b#1", kind: acquired, rev: 7},
+				{at: at(0), who: "a#1", kind: acquired, rev: 5},
+				{at: at(150), who: "a#1", kind: released},
+				{at: at(300), who: "b#1", kind: released},
+			},
+			want: []string{"b#1 held the lock from +100ms while a#1 held it from +0s to +150ms"},
+		},
+		{
+			name: "a lock that came back on a dead session is not a hold",
+			journal: []event{
+				{at: at(0), who: "a#1", kind: acquired, rev: 5},
+				{at: at(100), who: "b#1", kind: acquiredDead, rev: 7},
+				{at: at(150), who: "a#1", kind: released},
+			},
+		},
+		{
+			name: "the later holder has the revision of the earlier one",
+			journal: []event{
+				{at: at(0), who: "a#1", kind: acquired, rev: 7},
+				{at: at(100), who: "a#1", kind: released},
+				{at: at(110), who: "b#1", kind: acquired, rev: 7},
+				{at: at(200), who: "b#1", kind: released},
+				{at: at(210), who: "c#1", kind: acquired, rev: 6},
+			},
+			want: []string{
+				"b#1 took the lock at +110ms with the revision 7, not above the revision 7 of a#1 before it",
+				"c#1 took the lock at +210ms with the revision 6, not above the revision 7 of b#1 before it",
+			},
+		},
 	}
-	want := []string{"b#1 held the lock from +100ms while a#1 held it from +0s to +150ms"}
-	got := check(overlapping)
-	if len(got) != 1 || got[0] != want[0] {
-		t.Errorf("check of a journal with two holders for 50 ms:\n got %q\nwant %q", got, want)
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			if diff := cmp.Diff(test.want, check(test.journal)); diff != "" {
+				t.Errorf("check of the journal, -want +got:\n%s", diff)
+			}
+		})
 	}
 }
