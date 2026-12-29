@@ -126,7 +126,7 @@ func TestRangeMaxCreateRevision(t *testing.T) {
 	})
 }
 
-// A range of three keys sorted by create revision with a limit of one
+// A range of three keys with a limit of one, sorted by create revision or not,
 // returns one key, more is true and the count is 3.
 func TestRangeCountWithLimit(t *testing.T) {
 	conform(t, func(t testing.TB, c *clientv3.Client) {
@@ -145,6 +145,11 @@ func TestRangeCountWithLimit(t *testing.T) {
 			clientv3.WithPrefix(), clientv3.WithSort(clientv3.SortByCreateRevision, clientv3.SortAscend), clientv3.WithLimit(3))
 		if resp.More || resp.Count != 3 {
 			t.Errorf("limit equal to the number of keys: more %t, count %d, want false and 3", resp.More, resp.Count)
+		}
+
+		resp = checkRange(t, c, prefix, []string{prefix + "a"}, clientv3.WithPrefix(), clientv3.WithLimit(1))
+		if !resp.More || resp.Count != 3 {
+			t.Errorf("not sorted: more %t, count %d, want true and 3", resp.More, resp.Count)
 		}
 
 		resp = checkRange(t, c, prefix, nil, append(clientv3.WithFirstCreate(), clientv3.WithCountOnly())...)
