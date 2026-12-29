@@ -7,7 +7,6 @@ import (
 	"github.com/sirupsen/logrus"
 	"go.etcd.io/etcd/api/v3/etcdserverpb"
 	"go.etcd.io/etcd/api/v3/mvccpb"
-	"go.etcd.io/etcd/api/v3/v3rpc/rpctypes"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 )
@@ -52,12 +51,9 @@ func isDelete(txn *etcdserverpb.TxnRequest) (int64, []string, bool, bool, bool) 
 	return 0, nil, false, false, false
 }
 
-// DeleteRange deletes a single key without any condition.
+// DeleteRange deletes a single key without any condition. The key must not be
+// empty: backends take that for all keys.
 func (l *LimitedServer) DeleteRange(ctx context.Context, r *etcdserverpb.DeleteRangeRequest) (*etcdserverpb.DeleteRangeResponse, error) {
-	if len(r.Key) == 0 {
-		return nil, rpctypes.ErrGRPCEmptyKey
-	}
-
 	// redirect apiserver delete to the substitute compact revision key: kine
 	// keeps its own compact revision under the original one
 	if bytes.Equal(r.Key, compactRevKey) {
