@@ -13,6 +13,10 @@ import (
 // one request.
 const listPageSize = 1000
 
+// reconcileInterval is how often the lessor compares what it knows with the
+// leases in the storage: an event it did not get is made up for by then.
+const reconcileInterval = time.Minute
+
 // errWatchClosed is why the lessor reads the leases again after the storage
 // has closed the watch.
 var errWatchClosed = errors.New("the watch of the storage was closed")
@@ -36,8 +40,8 @@ func (l *Lessor) runFeed(ctx context.Context) {
 	}
 }
 
-// follow reads the leases of the storage and then the events of it, until
-// the events end.
+// follow reads the leases of the storage and then the events of it, and
+// the leases again every reconcile interval, until one of them fails.
 func (l *Lessor) follow(ctx context.Context) error {
 	revision, err := l.readAll(ctx)
 	if err != nil {
@@ -50,10 +54,16 @@ func (l *Lessor) follow(ctx context.Context) error {
 	if watch.CompactRevision != 0 {
 		return server.ErrCompacted
 	}
+	reconcile := time.NewTicker(reconcileInterval)
+	defer reconcile.Stop()
 	for {
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
+		case <-reconcile.C:
+			if _, err := l.readAll(ctx); err != nil {
+				return err
+			}
 		case err := <-watch.Errorc:
 			return err
 		case batch, ok := <-watch.Eventc:
