@@ -714,10 +714,10 @@ func TestFillErrorWaitsForNextPoll(t *testing.T) {
 
 		db.PutRange(11, 600)
 		wantSent(t, sentWithin(t, events, 10*time.Second))
-		// One query per poll interval of a second, and one more right after
-		// the gap is first seen.
-		if n := len(db.Queries()) - before; n != 11 {
-			t.Errorf("the log was read %d times in 10 poll intervals, want 11", n)
+		// One query at each of the 10 poll intervals, and two more right after
+		// the gap is first seen: the quick retry and the one its notice wakes.
+		if n := len(db.Queries()) - before; n != 12 {
+			t.Errorf("the log was read %d times in 10 poll intervals, want 12", n)
 		}
 	})
 }
