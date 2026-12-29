@@ -23,7 +23,11 @@ func recordID(key string) (id int64, ok bool) {
 		return 0, false
 	}
 	id, err := strconv.ParseInt(number, 10, 64)
-	return id, err == nil && !server.IsLegacyLease(id)
+	// a number written another way, +1 or 01, is not the key of a lease
+	if err != nil || server.IsLegacyLease(id) || recordKey(id) != key {
+		return 0, false
+	}
+	return id, true
 }
 
 // recordKey returns the key of the record of the lease.
