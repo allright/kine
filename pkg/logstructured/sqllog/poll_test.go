@@ -765,3 +765,41 @@ func TestInitialPassIsLoggedOnce(t *testing.T) {
 		}
 	})
 }
+
+// TestCompactRevisionItselfIsNotGap: the revision right after the place of
+// the poll is the compact revision and has no row. Fill is not called for it
+// and the event after it is sent.
+func TestCompactRevisionItselfIsNotGap(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		db := fakedb.New(t)
+		db.PutRange(1, 9)
+		_, events := startPoll(t, db)
+		wantSent(t, sentWithin(t, events, 5*time.Second))
+
+		db.CompactTo(10)
+		db.Put(11)
+		wantSent(t, sentWithin(t, events, 5*time.Second), 11)
+		if fills := db.Fills(); len(fills) != 0 {
+			t.Errorf("Fill called for %v, want no call: revision 10 is the compact revision", fills)
+		}
+	})
+}
+
+// TestCurrentRevisionDuringInitialPass: the initial pass stands on the
+// missing revision 20 while the database is at revision 40. The current
+// revision of the log is 40 and not the place of the pass.
+func TestCurrentRevisionDuringInitialPass(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		db := fakedb.New(t)
+		db.PutRange(6, 19)
+		db.PutRange(21, 40)
+		db.CompactTo(5)
+		db.FillFunc = func(context.Context, int64) error { return errFill }
+		s, events := startPoll(t, db)
+		wantSent(t, sentWithin(t, events, 5*time.Second))
+
+		if rev, err := s.CurrentRevision(t.Context(), true); err != nil || rev != 40 {
+			t.Errorf("the current revision is %d, %v; want 40", rev, err)
+		}
+	})
+}
