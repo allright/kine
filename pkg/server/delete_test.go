@@ -20,9 +20,11 @@ import (
 type overtakenBackend struct {
 	server.Backend
 	races int
+	calls int
 }
 
 func (b *overtakenBackend) Delete(ctx context.Context, key string, revision int64) (int64, *server.KeyValue, bool, error) {
+	b.calls++
 	if b.races > 0 {
 		b.races--
 		_, kv, err := b.Get(ctx, key, 0, false)
@@ -57,6 +59,28 @@ func TestDeleteRangeOvertakenByUpdate(t *testing.T) {
 	}
 	if _, left, err := mem.Get(ctx, "/a", 0, false); err != nil || left != nil {
 		t.Errorf("after the delete: key %v, error %v, want no key", left, err)
+	}
+}
+
+// A client that has gone away gets no key deleted for it.
+func TestDeleteRangeCancelled(t *testing.T) {
+	_, mem, err := memory.New(t.Context(), &sync.WaitGroup{}, &drivers.Config{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := mem.Create(t.Context(), "/a", []byte("old"), 0); err != nil {
+		t.Fatal(err)
+	}
+	backend := &overtakenBackend{Backend: mem}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+
+	resp, err := server.New(backend, "memory", 0, "").DeleteRange(ctx, &etcdserverpb.DeleteRangeRequest{Key: []byte("/a")})
+	if !errors.Is(err, context.Canceled) {
+		t.Errorf("response %v, error %v, want %v", resp, err, context.Canceled)
+	}
+	if backend.calls != 0 {
+		t.Errorf("%d deletes sent to the backend, want none", backend.calls)
 	}
 }
 
