@@ -2,10 +2,21 @@ package server
 
 import (
 	"context"
+	"errors"
 
 	"go.etcd.io/etcd/api/v3/etcdserverpb"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/proto"
 )
+
+// maxTxnAttempts bounds how often a transaction is worked out anew when
+// its key is written by others between its steps.
+const maxTxnAttempts = 5
+
+// errKeyChanged says that the key was written between two steps of a
+// transaction: the transaction has to be worked out anew.
+var errKeyChanged = errors.New("key was written during the transaction")
 
 // singleKeyTxn is a transaction that compares the create or the mod revision
 // of one key and, where the comparison holds, writes that key at most once.
@@ -106,10 +117,17 @@ func (l *LimitedServer) singleKeyTxn(ctx context.Context, t singleKeyTxn) (*etcd
 			return nil, err
 		}
 	}
+	attempt := l.compareTxn
 	if t.revision == 0 && t.put != nil {
-		return l.createTxn(ctx, t)
+		attempt = l.createTxn
 	}
-	return l.compareTxn(ctx, t)
+	for range maxTxnAttempts {
+		resp, err := attempt(ctx, t)
+		if err != errKeyChanged {
+			return resp, err
+		}
+	}
+	return nil, status.Errorf(codes.Unavailable, "etcdserver: key was written during each of %d attempts of the transaction", maxTxnAttempts)
 }
 
 // checkSessionLease refuses a write of a recipe under a lease that is not
@@ -150,14 +168,18 @@ func (l *LimitedServer) compareTxn(ctx context.Context, t singleKeyTxn) (*etcdse
 	if !t.holds(kv) {
 		return l.txnResponse(ctx, t, false, rev)
 	}
+	written := true
 	switch {
 	case t.put != nil:
-		rev, _, _, err = l.backend.Update(ctx, t.key, t.put.Value, kv.ModRevision, t.put.Lease)
+		rev, _, written, err = l.backend.Update(ctx, t.key, t.put.Value, kv.ModRevision, t.put.Lease)
 	case t.del != nil:
-		rev, _, _, err = l.backend.Delete(ctx, t.key, kv.ModRevision)
+		rev, _, written, err = l.backend.Delete(ctx, t.key, kv.ModRevision)
 	}
 	if err != nil {
 		return nil, err
+	}
+	if !written {
+		return nil, errKeyChanged
 	}
 	return l.txnResponse(ctx, t, true, rev)
 }
