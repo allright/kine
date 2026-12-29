@@ -7,7 +7,10 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/google/go-cmp/cmp"
 	"github.com/k3s-io/kine/pkg/server"
+	"github.com/sirupsen/logrus"
+	logtest "github.com/sirupsen/logrus/hooks/test"
 	"go.uber.org/goleak"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -180,6 +183,68 @@ func TestReconcileForgetsLeaseEndedUnseen(t *testing.T) {
 		sleepUntil(t, start, time.Minute+time.Millisecond)
 		if _, err := lessor.Grant(ctx, 3600); err != nil {
 			t.Errorf("grant after the reconcile: %v", err)
+		}
+	})
+}
+
+// errorLog collects what is logged as an error until the end of the test.
+func errorLog(t *testing.T) func() []string {
+	t.Helper()
+	logger := logrus.StandardLogger()
+	before := logger.ReplaceHooks(logrus.LevelHooks{})
+	hook := logtest.NewLocal(logger)
+	t.Cleanup(func() { logger.ReplaceHooks(before) })
+	return func() []string {
+		var messages []string
+		for _, entry := range hook.AllEntries() {
+			if entry.Level <= logrus.ErrorLevel {
+				messages = append(messages, entry.Message)
+			}
+		}
+		return messages
+	}
+}
+
+// The record of a lease does not hold a time to live: the lessor logs the
+// number of the lease and the error once for a write of the record, not at
+// every reconcile, and goes on ending the other leases.
+func TestBrokenRecordIsLoggedOnce(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		const broken = server.FirstLeaseID + 7
+		ctx := t.Context()
+		logged := errorLog(t)
+		storage := newStorage(t)
+		created, err := storage.Create(ctx, recordKey(broken), []byte("soon"), 0)
+		if err != nil {
+			t.Fatalf("writing the broken record: %v", err)
+		}
+		good := grant(ctx, t, New(storage), 10)
+		lessor := New(unwatched{storage})
+		lessor.jitter = 0
+		go lessor.Run(ctx)
+		synctest.Wait()
+		start := time.Now()
+
+		// the list at the start and three reconciles
+		sleepUntil(t, start, 3*time.Minute+time.Millisecond)
+		if stored(ctx, t, storage, good) != nil {
+			t.Errorf("the lease next to the broken record was not ended")
+		}
+		if stored(ctx, t, storage, broken) == nil {
+			t.Errorf("the broken record was deleted")
+		}
+		want := []string{`Lease 1073741831 is not kept: lease record /kine/leases/1073741831 does not hold a time to live: "soon"`}
+		if diff := cmp.Diff(want, logged()); diff != "" {
+			t.Errorf("errors logged in three minutes (-want +got):\n%s", diff)
+		}
+
+		if _, _, written, err := storage.Update(ctx, recordKey(broken), []byte("later"), created, 0); err != nil || !written {
+			t.Fatalf("writing the broken record again: written %v, error %v", written, err)
+		}
+		sleepUntil(t, start, 5*time.Minute+time.Millisecond)
+		want = append(want, `Lease 1073741831 is not kept: lease record /kine/leases/1073741831 does not hold a time to live: "later"`)
+		if diff := cmp.Diff(want, logged()); diff != "" {
+			t.Errorf("errors logged after another write of the record (-want +got):\n%s", diff)
 		}
 	})
 }
