@@ -50,6 +50,9 @@ func (l *LimitedServer) DeleteRange(ctx context.Context, r *etcdserverpb.DeleteR
 	if err != nil {
 		return nil, err
 	}
+	if !resp.Succeeded {
+		return &etcdserverpb.DeleteRangeResponse{Header: resp.Header}, nil
+	}
 	return resp.Responses[0].GetResponseDeleteRange(), nil
 }
 
