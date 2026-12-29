@@ -540,20 +540,31 @@ func (s *SQLLog) startWatch() (chan server.EventBatch, error) {
 		go s.compactor(s.compactInterval + jitter)
 	}
 
-	// poll() raises currentRev only for rows after pollStart, so raise it to
-	// pollStart here. Otherwise CurrentRevision stays behind rows that other
-	// kine servers wrote before the watch started, until the poll loop reads a
-	// newer row.
+	// The poll loop does not start at the current revision: an insert that is
+	// open right now with a lower revision would never be seen as a gap. It
+	// reads the log from the compact revision instead - rows above it are
+	// never removed, so a missing revision there is always a gap - and sends
+	// nothing to watchers until it has passed the current revision.
+	compactRev, err := s.d.GetCompactRevision(s.ctx)
+	if err != nil {
+		return nil, err
+	}
+
+	// CurrentRevision must not stay behind rows that other kine servers wrote
+	// before the watch started, while the initial pass is still below them.
 	s.advanceCurrentRev(pollStart)
-	s.settled.advance(pollStart, true)
+	s.settled.advance(compactRev, compactRev >= pollStart)
 
 	c := make(chan server.EventBatch)
 	s.wg.Add(1)
-	go s.poll(c, pollStart)
+	go s.poll(c, compactRev, pollStart)
 	return c, nil
 }
 
-func (s *SQLLog) poll(result chan server.EventBatch, pollStart int64) {
+// poll reads the log after pollStart and sends its events in the order of
+// revisions. Events up to passEnd, the revision that was current when the
+// loop started, were there before any watch and are not sent.
+func (s *SQLLog) poll(result chan server.EventBatch, pollStart, passEnd int64) {
 	var (
 		stmt         *query.Stmt
 		skip         int64
@@ -697,9 +708,10 @@ func (s *SQLLog) poll(result chan server.EventBatch, pollStart int64) {
 			pollRevision = rev
 			// Settle the revision before its events are sent: a watch that reads it
 			// after subscribing gets everything above it from the stream.
-			s.settled.advance(pollRevision, true)
-			if len(sequential) > 0 {
-				result <- server.EventBatch{CurrentRev: pollRevision, Events: sequential}
+			s.settled.advance(pollRevision, pollRevision >= passEnd)
+			live := server.EventBatch{CurrentRev: pollRevision, Events: sequential}.After(passEnd)
+			if len(live.Events) > 0 {
+				result <- live
 			}
 		}
 	}
