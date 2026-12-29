@@ -70,7 +70,7 @@ func TestExpiryIsConditional(t *testing.T) {
 		sleepUntil(t, start, 10*time.Second+time.Millisecond)
 		record := stored(ctx, t, storage, id)
 		if record == nil {
-			t.Fatalf("the lease is gone 10 s after its grant, 5 s after its renewal")
+			t.Fatal("the lease is gone 10 s after its grant, 5 s after its renewal")
 		}
 		if record.ModRevision != renewed {
 			t.Errorf("record of the lease is at the revision %d, want the revision %d of the renewal", record.ModRevision, renewed)
@@ -79,11 +79,11 @@ func TestExpiryIsConditional(t *testing.T) {
 		// the timer set again at 10 s fires at 20 s
 		sleepUntil(t, start, 20*time.Second-time.Millisecond)
 		if stored(ctx, t, storage, id) == nil {
-			t.Errorf("the lease is gone before 20 s: the timer was not set for the whole time to live again")
+			t.Error("the lease is gone before 20 s: the timer was not set for the whole time to live again")
 		}
 		sleepUntil(t, start, 20*time.Second+time.Millisecond)
 		if stored(ctx, t, storage, id) != nil {
-			t.Errorf("the lease is still there after 20 s: the timer was not set again")
+			t.Error("the lease is still there after 20 s: the timer was not set again")
 		}
 	})
 }
@@ -120,7 +120,7 @@ func TestForeignLeaseWaitsGrace(t *testing.T) {
 
 				sleepUntil(t, start, ttl+time.Millisecond)
 				if stored(ctx, t, storage, own) != nil {
-					t.Errorf("the lease of the lessor itself is still there after its time to live")
+					t.Error("the lease of the lessor itself is still there after its time to live")
 				}
 				for _, at := range []struct {
 					after time.Duration
@@ -160,11 +160,11 @@ func TestRenewStartsTimeToLiveAtOnce(t *testing.T) {
 
 		sleepUntil(t, start, 15*time.Second-time.Millisecond)
 		if stored(ctx, t, storage, id) == nil {
-			t.Fatalf("the lease is gone before 15 s, 10 s after its renewal")
+			t.Fatal("the lease is gone before 15 s, 10 s after its renewal")
 		}
 		sleepUntil(t, start, 15*time.Second+time.Millisecond)
 		if stored(ctx, t, storage, id) != nil {
-			t.Errorf("the lease is still there 10 s after its renewal: the time to live did not start at the renewal")
+			t.Error("the lease is still there 10 s after its renewal: the time to live did not start at the renewal")
 		}
 	})
 }
@@ -196,11 +196,11 @@ func TestGrantSeenByWatchFirstIsOwn(t *testing.T) {
 		id := grant(ctx, t, lessor, 10)
 		sleepUntil(t, start, 10*time.Second-time.Millisecond)
 		if stored(ctx, t, storage, id) == nil {
-			t.Fatalf("the lease is gone before 10 s")
+			t.Fatal("the lease is gone before 10 s")
 		}
 		sleepUntil(t, start, 10*time.Second+time.Millisecond)
 		if stored(ctx, t, storage, id) != nil {
-			t.Errorf("the lease of the lessor itself is still there after 10 s: it waits the grace period")
+			t.Error("the lease of the lessor itself is still there after 10 s: it waits the grace period")
 		}
 	})
 }

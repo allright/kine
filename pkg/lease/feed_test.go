@@ -118,11 +118,11 @@ func TestReconcileFindsMissedLease(t *testing.T) {
 		// found at 60 s, ended 10 s and the grace period of 2 s later
 		sleepUntil(t, start, 72*time.Second-time.Millisecond)
 		if stored(ctx, t, storage, id) == nil {
-			t.Fatalf("the lease is gone before 72 s: it was found before the reconcile, or ended early")
+			t.Fatal("the lease is gone before 72 s: it was found before the reconcile, or ended early")
 		}
 		sleepUntil(t, start, 72*time.Second+time.Millisecond)
 		if stored(ctx, t, storage, id) != nil {
-			t.Errorf("the lease is still there after 72 s: the reconcile has not found it")
+			t.Error("the lease is still there after 72 s: the reconcile has not found it")
 		}
 	})
 }
@@ -152,7 +152,7 @@ func TestRunStopsOnContextCancel(t *testing.T) {
 		select {
 		case <-stopped:
 		case <-time.After(time.Minute):
-			t.Fatalf("Run has not returned a minute after its context was cancelled")
+			t.Fatal("Run has not returned a minute after its context was cancelled")
 		}
 		synctest.Wait()
 		if err := goleak.Find(before); err != nil {
@@ -231,10 +231,10 @@ func TestBrokenRecordIsLoggedOnce(t *testing.T) {
 		// the list at the start and three reconciles
 		sleepUntil(t, start, 3*time.Minute+time.Millisecond)
 		if stored(ctx, t, storage, good) != nil {
-			t.Errorf("the lease next to the broken record was not ended")
+			t.Error("the lease next to the broken record was not ended")
 		}
 		if stored(ctx, t, storage, broken) == nil {
-			t.Errorf("the broken record was deleted")
+			t.Error("the broken record was deleted")
 		}
 		want := []string{`Lease 1073741831 is not kept: lease record /kine/leases/1073741831 does not hold a time to live: "soon"`}
 		if diff := cmp.Diff(want, logged()); diff != "" {
@@ -313,11 +313,11 @@ func TestLeaseBelowListRevisionIsNotLost(t *testing.T) {
 			// 10 s and the grace period of 2 s
 			sleepUntil(t, start, 12*time.Second-time.Millisecond)
 			if stored(ctx, t, storage, late) == nil {
-				t.Fatalf("the lease is gone before 12 s")
+				t.Fatal("the lease is gone before 12 s")
 			}
 			sleepUntil(t, start, 12*time.Second+time.Millisecond)
 			if stored(ctx, t, storage, late) != nil {
-				t.Errorf("the lease is still there after 12 s: its event below the revision of the list was not read")
+				t.Error("the lease is still there after 12 s: its event below the revision of the list was not read")
 			}
 		})
 	})
@@ -347,11 +347,11 @@ func TestLeaseBelowListRevisionIsNotLost(t *testing.T) {
 			// the reconcile at 60 s does not have the lease
 			sleepUntil(t, start, 70*time.Second-time.Millisecond)
 			if stored(ctx, t, storage, late) == nil {
-				t.Fatalf("the lease is gone before 70 s")
+				t.Fatal("the lease is gone before 70 s")
 			}
 			sleepUntil(t, start, 70*time.Second+time.Millisecond)
 			if stored(ctx, t, storage, late) != nil {
-				t.Errorf("the lease is still there after 70 s, 20 s after its grant: the lessor forgot it at the reconcile")
+				t.Error("the lease is still there after 70 s, 20 s after its grant: the lessor forgot it at the reconcile")
 			}
 		})
 	})
@@ -409,12 +409,12 @@ func TestLessorOutlastsStorageOutage(t *testing.T) {
 		storage.down.Store(true)
 		sleepUntil(t, start, 90*time.Second)
 		if stored(ctx, t, inner, own) == nil {
-			t.Fatalf("the lease was ended while the storage was down")
+			t.Fatal("the lease was ended while the storage was down")
 		}
 		storage.down.Store(false)
 		sleepUntil(t, start, 91*time.Second+time.Millisecond)
 		if stored(ctx, t, inner, own) != nil {
-			t.Errorf("the lease is still there a second after the storage is back")
+			t.Error("the lease is still there a second after the storage is back")
 		}
 
 		sleepUntil(t, start, 100*time.Second)
@@ -422,11 +422,11 @@ func TestLessorOutlastsStorageOutage(t *testing.T) {
 		// 10 s and the grace period of 2 s
 		sleepUntil(t, start, 112*time.Second-time.Millisecond)
 		if stored(ctx, t, inner, foreign) == nil {
-			t.Fatalf("the lease granted after the outage is gone before 112 s")
+			t.Fatal("the lease granted after the outage is gone before 112 s")
 		}
 		sleepUntil(t, start, 112*time.Second+time.Millisecond)
 		if stored(ctx, t, inner, foreign) != nil {
-			t.Errorf("the lease granted after the outage is still there after 112 s: the lessor does not follow the storage any more")
+			t.Error("the lease granted after the outage is still there after 112 s: the lessor does not follow the storage any more")
 		}
 	})
 }
