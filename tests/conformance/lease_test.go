@@ -1,11 +1,56 @@
 package conformance
 
-import "testing"
+import (
+	"sync"
+	"testing"
+
+	clientv3 "go.etcd.io/etcd/client/v3"
+)
 
 // A hundred grants, half of them one after another and half at once, give a
 // hundred different lease numbers.
 func TestGrantUniqueIDs(t *testing.T) {
-	t.Skip("TODO: not written yet")
+	conform(t, func(t testing.TB, c *clientv3.Client) {
+		const inRow, atOnce = 50, 50
+		ctx := requestContext(t)
+
+		type granted struct {
+			id  clientv3.LeaseID
+			err error
+		}
+		results := make(chan granted, inRow+atOnce)
+		grantOne := func() {
+			lease, err := c.Grant(ctx, 60)
+			if err != nil {
+				results <- granted{err: err}
+				return
+			}
+			results <- granted{id: lease.ID}
+		}
+		for range inRow {
+			grantOne()
+		}
+		var wg sync.WaitGroup
+		for range atOnce {
+			wg.Go(grantOne)
+		}
+		wg.Wait()
+		close(results)
+
+		ids := map[clientv3.LeaseID]bool{}
+		for result := range results {
+			if result.err != nil {
+				t.Fatalf("lease grant: %v", result.err)
+			}
+			if result.id == clientv3.NoLease {
+				t.Fatal("lease grant returned the number 0, which means no lease")
+			}
+			ids[result.id] = true
+		}
+		if len(ids) != inRow+atOnce {
+			t.Errorf("%d grants gave %d different lease numbers, want %d", inRow+atOnce, len(ids), inRow+atOnce)
+		}
+	})
 }
 
 // A lease of 2 seconds that is kept alive is still there after 5 seconds:
