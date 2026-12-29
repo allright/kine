@@ -748,7 +748,7 @@ func (s *SQLLog) poll(result chan server.EventBatch, pollStart, passEnd int64) {
 }
 
 // inOrder moves pos over the events that follow it without a missing revision
-// and returns those of them that watchers get: all but the fill rows. It stops
+// and returns those of them that watchers get: all but the fills. It stops
 // at a missing revision; fillFailed says that the attempt to fill it failed.
 func (s *SQLLog) inOrder(pos *pollPosition, events []*server.Event, compact int64) (sequential []*server.Event, fillFailed bool) {
 	trace := logrus.IsLevelEnabled(logrus.TraceLevel)
@@ -763,7 +763,7 @@ func (s *SQLLog) inOrder(pos *pollPosition, events []*server.Event, compact int6
 		// Ensure that we are notifying events in a sequential fashion. For example if we find row 4 before 3
 		// we don't want to notify row 4 because 3 is essentially dropped forever.
 		// A missing revision is passed only once its row is visible: the real one or the
-		// fill row. Until then the poll stands, however long that takes; an insert that
+		// fill. Until then the poll stands, however long that takes; an insert that
 		// commits late would otherwise show up below a revision watchers have already seen.
 		if event.KV.ModRevision != next {
 			if trace {
@@ -798,7 +798,7 @@ func (s *SQLLog) closeGap(pos *pollPosition, next int64) error {
 		}
 		// Some drivers increment the revision sequence at the start of the insert
 		// transaction, but the row does not become visible to us until the transaction
-		// completes. This looks like a skip, but creating a fill row too quickly
+		// completes. This looks like a skip, but creating a fill too quickly
 		// will cause the insert to fail and the transaction to roll back. Allow the
 		// driver to inject an extra delay into the retry before filling.
 		s.d.FillRetryDelay(s.ctx)
@@ -839,7 +839,7 @@ func (s *SQLLog) settle(pos *pollPosition) {
 	}
 }
 
-// fill asks the dialect for a fill row at a missing revision, for no longer than fillTimeout.
+// fill asks the dialect for a fill at a missing revision, for no longer than fillTimeout.
 func (s *SQLLog) fill(revision int64) error {
 	ctx, cancel := context.WithTimeout(s.ctx, fillTimeout)
 	defer cancel()

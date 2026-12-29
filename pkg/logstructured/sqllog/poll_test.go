@@ -53,7 +53,7 @@ func startPollWith(t *testing.T, db *fakedb.DB, cfg drivers.Config) (*SQLLog, ch
 }
 
 // sentWithin lets the given time pass and returns the revisions of the events
-// the poll loop has sent by then. A fill row among them fails the test.
+// the poll loop has sent by then. A fill among them fails the test.
 func sentWithin(t *testing.T, events chan server.EventBatch, d time.Duration) []int64 {
 	t.Helper()
 	time.Sleep(d)
@@ -64,7 +64,7 @@ func sentWithin(t *testing.T, events chan server.EventBatch, d time.Duration) []
 		case batch := <-events:
 			for _, event := range batch.Events {
 				if strings.HasPrefix(event.KV.Key, "gap-") {
-					t.Errorf("fill row %s was sent to watchers", event.KV.Key)
+					t.Errorf("fill %s was sent to watchers", event.KV.Key)
 				}
 				revisions = append(revisions, event.KV.ModRevision)
 			}
@@ -110,7 +110,7 @@ func wantSent(t *testing.T, got []int64, want ...int64) {
 
 // TestGapNotPassedWithoutRow: row 10 is not visible, row 11 is, and each poll
 // query takes longer than a second. The event of row 11 is not sent until row 10
-// or its fill row is visible.
+// or its fill is visible.
 func TestGapNotPassedWithoutRow(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		db := fakedb.New(t)
@@ -127,8 +127,8 @@ func TestGapNotPassedWithoutRow(t *testing.T) {
 	})
 }
 
-// TestGapPassedAfterFillInserted: Fill inserts the fill row of revision 10.
-// The event of row 11 is sent and the fill row is not shown to watchers.
+// TestGapPassedAfterFillInserted: Fill inserts the fill of revision 10.
+// The event of row 11 is sent and the fill is not shown to watchers.
 func TestGapPassedAfterFillInserted(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		db := fakedb.New(t)
@@ -141,7 +141,7 @@ func TestGapPassedAfterFillInserted(t *testing.T) {
 			t.Errorf("Fill called for %v, want [10]", fills)
 		}
 		if err := db.InsertFill(10); !errors.Is(err, fakedb.ErrTaken) {
-			t.Errorf("revision 10 is not taken by a fill row: %v", err)
+			t.Errorf("revision 10 is not taken by a fill: %v", err)
 		}
 	})
 }
@@ -182,7 +182,7 @@ func TestGapPassedWhenFillOnlyErrors(t *testing.T) {
 	})
 }
 
-// TestFillErrorIsRetriedNotSkipped: Fill fails twice and inserts the fill row
+// TestFillErrorIsRetriedNotSkipped: Fill fails twice and inserts the fill
 // on the third call. The event of row 11 is sent after the third call, not before.
 func TestFillErrorIsRetriedNotSkipped(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {

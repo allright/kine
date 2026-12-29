@@ -9,7 +9,7 @@ import (
 var errPollNotRunning = errors.New("the poll loop of the log is not running")
 
 // settledRevision is the place the poll loop has reached: every revision up to
-// it has been seen as a row, as a fill record or as compacted, and its event
+// it has been seen as a row, as a fill or as compacted, and its event
 // has been sent to watchers. It is ready once the poll loop has read the log
 // that was there when it started.
 type settledRevision struct {

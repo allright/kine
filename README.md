@@ -28,11 +28,15 @@ If you want to run multiple Kine instances (or multiple K3s server nodes, using 
 
 ## Order of Events
 
-Kine sends the events of the SQL backends strictly in the order of revisions. A revision whose row is not visible yet - its insert is still open in another session - holds back every event after it until the row, or the fill record kine puts in its place, is visible.
+Kine sends the events of the SQL backends strictly in the order of revisions. A revision whose row is not visible yet - its insert is still open in another session - holds back every event after it until the row, or the fill kine puts in its place, is visible.
 * While such an insert is open, watches through this Kine instance wait. Nothing is lost or repeated when it commits.
-* At start Kine reads the log from the compact revision to the current one, to close the gaps left there. With compaction disabled (`--compact-interval=0`) this is the whole log.
-* Kine stops when the highest revision of the database stays below a revision it has already sent, as after a restore of the database from an older copy.
-* On MySQL it has not been verified that the insert of a fill record waits for the open insert of the same revision, as it does on PostgreSQL.
+* A watch with a start revision gets every event from that revision on, also the one of a row that commits late. A watch without one gets the events above the revision that is current when it opens.
+* At start Kine reads the log from the compact revision to the current one, to close the gaps left there; watches with a start revision open when it is done. One line of the log at the info level reports the revisions and the time.
+    * The read costs more than its length: on PostgreSQL about a third of a second for 10 000 rows above the compact revision and several seconds for 50 000.
+    * With `--compact-interval=0` Kine does not compact by itself; the log is then compacted only when a client asks for it, as the Kubernetes apiserver does every 5 minutes. With no client that does, the read at start is the whole log.
+* Kine never compacts above the revision whose events it has sent.
+* Kine stops when the highest revision of the database stays below a revision it has already sent, as after a restore of the database from an older copy. This is checked every 5 seconds, with or without compaction.
+* On MySQL it has not been verified that the insert of a fill waits for the open insert of the same revision, as it does on PostgreSQL.
 
 ## Developer Documentation
 

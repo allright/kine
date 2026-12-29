@@ -33,7 +33,7 @@ type DB struct {
 	// QueryDelay is how long each query of the log takes. The result is the
 	// state of the table when the query started.
 	QueryDelay time.Duration
-	// FillFunc replaces the default Fill, which inserts a fill row unless the
+	// FillFunc replaces the default Fill, which inserts a fill unless the
 	// revision is taken.
 	FillFunc func(ctx context.Context, revision int64) error
 	// FailFunc is asked before CurrentRevision and GetCompactRevision answer;
@@ -89,7 +89,7 @@ func (d *DB) Insert(_ context.Context, key string, _, _ bool, _, _ int64, _ []by
 	return rev, nil
 }
 
-// InsertFill commits a fill row unless the revision is taken.
+// InsertFill commits a fill unless the revision is taken.
 func (d *DB) InsertFill(revision int64) error {
 	d.mu.Lock()
 	defer d.mu.Unlock()
