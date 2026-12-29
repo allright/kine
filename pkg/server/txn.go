@@ -160,19 +160,11 @@ func (l *LimitedServer) checkSessionLease(ctx context.Context, lease int64) erro
 func (l *LimitedServer) createTxn(ctx context.Context, t singleKeyTxn) (*etcdserverpb.TxnResponse, error) {
 	rev, err := l.backend.Create(ctx, t.key, t.put.Value, t.put.Lease)
 	if err == nil {
-		// The client takes the revision of the answer for its place in the
-		// queue. It may learn it only when no row below it can still
-		// appear: a rival whose key commits late with a lower revision
-		// would otherwise not be in the read of this answer.
-		if err := l.waiter.WaitSettled(ctx, rev); err != nil {
+		resp, err := l.answerCreate(ctx, t, rev)
+		if err != nil {
 			l.undoCreate(ctx, t.key, rev)
-			return nil, err
 		}
-		if err := l.checkLeaseStored(ctx, t.put.Lease); err != nil {
-			l.undoCreate(ctx, t.key, rev)
-			return nil, err
-		}
-		return l.txnResponse(ctx, t, true, rev)
+		return resp, err
 	}
 	if err != ErrKeyExists {
 		return nil, err
@@ -192,6 +184,21 @@ func (l *LimitedServer) createTxn(ctx context.Context, t singleKeyTxn) (*etcdser
 		return nil, err
 	}
 	return l.txnResponse(ctx, t, false, rev)
+}
+
+// answerCreate answers a transaction that has created its key at the
+// revision. The client takes the revision of the answer for its place in
+// the queue. It may learn it only when no row below it can still appear: a
+// rival whose key commits late with a lower revision would otherwise not be
+// in the read of this answer.
+func (l *LimitedServer) answerCreate(ctx context.Context, t singleKeyTxn, rev int64) (*etcdserverpb.TxnResponse, error) {
+	if err := l.waiter.WaitSettled(ctx, rev); err != nil {
+		return nil, err
+	}
+	if err := l.checkLeaseStored(ctx, t.put.Lease); err != nil {
+		return nil, err
+	}
+	return l.txnResponse(ctx, t, true, rev)
 }
 
 // checkLeaseStored reads the record of the lease from the storage. The
@@ -214,8 +221,8 @@ func (l *LimitedServer) checkLeaseStored(ctx context.Context, lease int64) error
 
 // undoCreate deletes the key a transaction has created and gives no answer
 // about: the client does not know its place in the queue, and the key would
-// stand in the way of the others. The client is gone or out of time, so the
-// delete has a time of its own. A key that is not deleted goes with its
+// stand in the way of the others. The client may be gone or out of time, so
+// the delete has a time of its own. A key that is not deleted goes with its
 // lease.
 func (l *LimitedServer) undoCreate(ctx context.Context, key string, rev int64) {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), undoTimeout)
