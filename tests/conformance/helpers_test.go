@@ -110,7 +110,7 @@ func (w *watchEvents) next(t testing.TB, timeout time.Duration) *clientv3.Event 
 		select {
 		case resp, open := <-w.watch:
 			if !open {
-				t.Fatalf("watch closed while waiting for an event")
+				t.Fatal("watch closed while waiting for an event")
 			}
 			if err := resp.Err(); err != nil {
 				t.Fatalf("watch failed while waiting for an event: %v", err)

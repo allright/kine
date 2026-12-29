@@ -39,7 +39,7 @@ const (
 func TestMain(m *testing.M) {
 	// kine logs every unsupported request as an error; keep only what stops it
 	logrus.SetLevel(logrus.FatalLevel)
-	os.Exit(m.Run())
+	m.Run()
 }
 
 // currentTarget returns the server the tests run against. Without the

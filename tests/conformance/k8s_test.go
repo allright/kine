@@ -97,7 +97,7 @@ func TestK8sCreate(t *testing.T) {
 			t.Fatalf("second create: %v", err)
 		}
 		if second.Succeeded {
-			t.Fatalf("second create of the same key succeeded")
+			t.Fatal("second create of the same key succeeded")
 		}
 		wantStored(t, second.KV, "one", first.Revision)
 	})
@@ -354,7 +354,7 @@ func TestK8sEventExpires(t *testing.T) {
 			t.Fatalf("get after the expiry: %v", err)
 		}
 		if after.KV != nil {
-			t.Errorf("key is still stored after its delete event")
+			t.Error("key is still stored after its delete event")
 		}
 	})
 }

@@ -20,18 +20,20 @@ func TestObserveFailure(t *testing.T) {
 		{
 			name: "fatal stops the body",
 			body: func(t testing.TB) {
-				t.Fatalf("lease id = %d", 5)
-				t.Errorf("not reached")
+				// through a variable: the linter knows that code after Fatalf is not reached
+				fail := t.Fatalf
+				fail("lease id = %d", 5)
+				t.Error("not reached")
 			},
 			want: []string{"lease id = 5"},
 		},
 		{
 			name: "error lets the body continue",
 			body: func(t testing.TB) {
-				t.Errorf("first")
+				t.Error("first")
 				t.Error("second", 2)
 				if !t.Failed() {
-					t.Errorf("Failed() = false after an error")
+					t.Error("Failed() = false after an error")
 				}
 			},
 			want: []string{"first", "second 2"},
