@@ -629,17 +629,25 @@ func (s *SQLLog) startWatch() (chan server.EventBatch, error) {
 	return c, nil
 }
 
+// pollPosition is where the poll loop stands in the log.
+type pollPosition struct {
+	// revision is the last one passed: every revision up to it has been seen.
+	revision int64
+	// skip is the missing revision the loop has met once and not filled yet.
+	skip int64
+	// passEnd is the revision that was current when the loop started.
+	passEnd int64
+}
+
 // poll reads the log after pollStart and sends its events in the order of
 // revisions. Events up to passEnd, the revision that was current when the
 // loop started, were there before any watch and are not sent.
 func (s *SQLLog) poll(result chan server.EventBatch, pollStart, passEnd int64) {
 	var (
-		stmt         *query.Stmt
-		skip         int64
-		waitForMore  = true
-		pollRevision = pollStart
-		trace        = logrus.IsLevelEnabled(logrus.TraceLevel)
-		wait         = time.NewTicker(s.pollInterval)
+		stmt        *query.Stmt
+		waitForMore = true
+		pos         = pollPosition{revision: pollStart, passEnd: passEnd}
+		wait        = time.NewTicker(s.pollInterval)
 	)
 
 	defer func() {
@@ -660,7 +668,7 @@ func (s *SQLLog) poll(result chan server.EventBatch, pollStart, passEnd int64) {
 			case <-s.ctx.Done():
 				return
 			case check := <-s.notify:
-				if check <= pollRevision {
+				if check <= pos.revision {
 					continue
 				}
 			case <-wait.C:
@@ -680,7 +688,7 @@ func (s *SQLLog) poll(result chan server.EventBatch, pollStart, passEnd int64) {
 			continue
 		}
 
-		rows, err := s.d.QueryAfter(s.ctx, stmt, pollRevision)
+		rows, err := s.d.QueryAfter(s.ctx, stmt, pos.revision)
 		if err != nil {
 			if !errors.Is(err, context.Canceled) {
 				logrus.Errorf("Failed to list latest changes: %v", err)
@@ -699,100 +707,33 @@ func (s *SQLLog) poll(result chan server.EventBatch, pollStart, passEnd int64) {
 			continue
 		}
 
-		if trace {
-			logrus.Tracef("POLL AFTER %d, limit=%d, events=%d", pollRevision, s.pollBatchSize, len(batch.Events))
+		if logrus.IsLevelEnabled(logrus.TraceLevel) {
+			logrus.Tracef("POLL AFTER %d, limit=%d, events=%d", pos.revision, s.pollBatchSize, len(batch.Events))
 		}
 
 		if len(batch.Events) == 0 {
-			if pollRevision < passEnd {
-				pollRevision = s.passCompacted(pollRevision, passEnd)
+			if pos.revision < passEnd {
+				s.passCompacted(&pos)
 			}
 			continue
 		}
 
-		var (
-			rev        = pollRevision
-			saveLast   = false
-			sequential = make([]*server.Event, 0, len(batch.Events))
-		)
-
-		for _, event := range batch.Events {
-			next := rev + 1
-			// A revision at or below the compact revision is not a gap: its row may have been
-			// compacted by another server before we read it.
-			if next <= compact {
-				next = min(compact+1, event.KV.ModRevision)
-			}
-			// Ensure that we are notifying events in a sequential fashion. For example if we find row 4 before 3
-			// we don't want to notify row 4 because 3 is essentially dropped forever.
-			// A missing revision is passed only once its row is visible: the real one or the
-			// fill record. Until then the poll stands, however long that takes; an insert that
-			// commits late would otherwise show up below a revision watchers have already seen.
-			if event.KV.ModRevision != next {
-				if trace {
-					logrus.Tracef("MODREVISION GAP: expected %v, got %v", next, event.KV.ModRevision)
-				}
-				if skip != next {
-					// This is the first time we have encountered this missing revision, so
-					// trigger a quick retry for simple out of order events
-					skip = next
-					select {
-					case s.notify <- next:
-					default:
-					}
-					// Some drivers increment the revision sequence at the start of the insert
-					// transaction, but the row does not become visible to us until the transaction
-					// completes. This looks like a skip, but creating a fill record too quickly
-					// will cause the insert to fail and the transaction to roll back. Allow the
-					// driver to inject an extra delay into the retry before filling.
-					s.d.FillRetryDelay(s.ctx)
-					break
-				}
-				if err := s.fill(next); err == nil {
-					if trace {
-						logrus.Tracef("FILL, revision=%d, err=%v", next, err)
-					}
-					select {
-					case s.notify <- next:
-					default:
-					}
-				} else {
-					// Nothing has changed: read the log again at the next poll
-					// and not at once, as after a full batch.
-					waitForMore = true
-					if trace {
-						logrus.Tracef("FILL FAILED, revision=%d, err=%v", next, err)
-					}
-				}
-				break
-			}
-
-			// we have done something now that we should save the last revision.  We don't save here now because
-			// the next loop could fail leading to saving the reported revision without reporting it.  In practice this
-			// loop right now has no error exit so the next loop shouldn't fail, but if we for some reason add a method
-			// that returns error, that would be a tricky bug to find.  So instead we only save the last revision at
-			// the same time we write to the channel.
-			saveLast = true
-			rev = event.KV.ModRevision
-			if s.d.IsFill(event.KV.Key) {
-				if trace {
-					logrus.Tracef("BROADCAST SKIPPED FOR FILL %s, revision=%d, delete=%v", event.KV.Key, event.KV.ModRevision, event.Delete)
-				}
-			} else {
-				sequential = append(sequential, event)
-				if trace {
-					logrus.Tracef("BROADCAST %s, revision=%d, delete=%v", event.KV.Key, event.KV.ModRevision, event.Delete)
-				}
-			}
+		before := pos.revision
+		sequential, fillFailed := s.inOrder(&pos, batch.Events, compact)
+		if fillFailed {
+			// Nothing has changed: read the log again at the next poll
+			// and not at once, as after a full batch.
+			waitForMore = true
 		}
 
-		if saveLast {
-			s.advanceCurrentRev(rev)
-			pollRevision = rev
+		// The position is saved only together with the write to the channel: saved
+		// earlier, a failure in between would leave revisions reported and not sent.
+		if pos.revision != before {
+			s.advanceCurrentRev(pos.revision)
 			// Settle the revision before its events are sent: a watch that reads it
 			// after subscribing gets everything above it from the stream.
-			s.settled.advance(pollRevision, pollRevision >= passEnd)
-			live := server.EventBatch{CurrentRev: pollRevision, Events: sequential}.After(passEnd)
+			s.settled.advance(pos.revision, pos.revision >= passEnd)
+			live := server.EventBatch{CurrentRev: pos.revision, Events: sequential}.After(passEnd)
 			if len(live.Events) > 0 {
 				result <- live
 			}
@@ -800,21 +741,88 @@ func (s *SQLLog) poll(result chan server.EventBatch, pollStart, passEnd int64) {
 	}
 }
 
-// passCompacted is called when the initial pass finds no row above rev although
-// the row at passEnd was there when the pass started: the rest has been compacted.
-// It returns the revision the pass may go on from, which is rev unless the
-// compact revision confirms that.
-func (s *SQLLog) passCompacted(rev, passEnd int64) int64 {
-	compact, err := s.d.GetCompactRevision(s.ctx)
-	if err != nil || compact <= rev {
-		return rev
+// inOrder moves pos over the events that follow it without a missing revision
+// and returns those of them that watchers get: all but the fill rows. It stops
+// at a missing revision; fillFailed says that the attempt to fill it failed.
+func (s *SQLLog) inOrder(pos *pollPosition, events []*server.Event, compact int64) (sequential []*server.Event, fillFailed bool) {
+	trace := logrus.IsLevelEnabled(logrus.TraceLevel)
+	sequential = make([]*server.Event, 0, len(events))
+	for _, event := range events {
+		next := pos.revision + 1
+		// A revision at or below the compact revision is not a gap: its row may have been
+		// compacted by another server before we read it.
+		if next <= compact {
+			next = min(compact+1, event.KV.ModRevision)
+		}
+		// Ensure that we are notifying events in a sequential fashion. For example if we find row 4 before 3
+		// we don't want to notify row 4 because 3 is essentially dropped forever.
+		// A missing revision is passed only once its row is visible: the real one or the
+		// fill row. Until then the poll stands, however long that takes; an insert that
+		// commits late would otherwise show up below a revision watchers have already seen.
+		if event.KV.ModRevision != next {
+			if trace {
+				logrus.Tracef("MODREVISION GAP: expected %v, got %v", next, event.KV.ModRevision)
+			}
+			return sequential, s.closeGap(pos, next) != nil
+		}
+
+		pos.revision = event.KV.ModRevision
+		fill := s.d.IsFill(event.KV.Key)
+		if !fill {
+			sequential = append(sequential, event)
+		}
+		if trace {
+			logrus.Tracef("BROADCAST %s, revision=%d, delete=%v, fill=%v", event.KV.Key, event.KV.ModRevision, event.Delete, fill)
+		}
 	}
-	rev = min(compact, passEnd)
-	s.settled.advance(rev, rev >= passEnd)
-	return rev
+	return sequential, false
 }
 
-// fill asks the dialect for a fill record at a missing revision, for no longer than fillTimeout.
+// closeGap is called each time the poll loop finds the revision next missing.
+// The first time it only asks for a quick retry; from the second on it asks
+// the dialect to fill the revision, and returns the error of that.
+func (s *SQLLog) closeGap(pos *pollPosition, next int64) error {
+	if pos.skip != next {
+		// This is the first time we have encountered this missing revision, so
+		// trigger a quick retry for simple out of order events
+		pos.skip = next
+		select {
+		case s.notify <- next:
+		default:
+		}
+		// Some drivers increment the revision sequence at the start of the insert
+		// transaction, but the row does not become visible to us until the transaction
+		// completes. This looks like a skip, but creating a fill row too quickly
+		// will cause the insert to fail and the transaction to roll back. Allow the
+		// driver to inject an extra delay into the retry before filling.
+		s.d.FillRetryDelay(s.ctx)
+		return nil
+	}
+	if err := s.fill(next); err != nil {
+		logrus.Tracef("FILL FAILED, revision=%d, err=%v", next, err)
+		return err
+	}
+	logrus.Tracef("FILL, revision=%d", next)
+	select {
+	case s.notify <- next:
+	default:
+	}
+	return nil
+}
+
+// passCompacted is called when the initial pass finds no row above its position
+// although the row at passEnd was there when the pass started: the rest has been
+// compacted. The pass goes on from the compact revision if that confirms it.
+func (s *SQLLog) passCompacted(pos *pollPosition) {
+	compact, err := s.d.GetCompactRevision(s.ctx)
+	if err != nil || compact <= pos.revision {
+		return
+	}
+	pos.revision = min(compact, pos.passEnd)
+	s.settled.advance(pos.revision, pos.revision >= pos.passEnd)
+}
+
+// fill asks the dialect for a fill row at a missing revision, for no longer than fillTimeout.
 func (s *SQLLog) fill(revision int64) error {
 	ctx, cancel := context.WithTimeout(s.ctx, fillTimeout)
 	defer cancel()
