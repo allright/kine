@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"go.etcd.io/etcd/api/v3/etcdserverpb"
+	"go.etcd.io/etcd/api/v3/v3rpc/rpctypes"
 	"google.golang.org/grpc/metadata"
 )
 
@@ -23,6 +24,11 @@ func (s *KVServerBridge) MemberRemove(context.Context, *etcdserverpb.MemberRemov
 // MemberUpdate remembers the peer addresses of the only member until kine is
 // restarted. They mean nothing to kine: there are no peers to talk to.
 func (s *KVServerBridge) MemberUpdate(ctx context.Context, r *etcdserverpb.MemberUpdateRequest) (*etcdserverpb.MemberUpdateResponse, error) {
+	// the only member has the number 0, the one in the response headers
+	if r.ID != 0 {
+		return nil, rpctypes.ErrGRPCMemberNotFound
+	}
+
 	s.peerURLsMu.Lock()
 	s.peerURLs = r.PeerURLs
 	s.peerURLsMu.Unlock()
