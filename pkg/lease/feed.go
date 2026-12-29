@@ -3,6 +3,7 @@ package lease
 import (
 	"context"
 	"errors"
+	"time"
 
 	"github.com/k3s-io/kine/pkg/server"
 	"github.com/sirupsen/logrus"
@@ -17,10 +18,21 @@ const listPageSize = 1000
 var errWatchClosed = errors.New("the watch of the storage was closed")
 
 // runFeed keeps what the lessor knows of the leases the same as what is in
-// the storage, until the context is done.
+// the storage, until the context is done. Nothing but the context ends it:
+// after an error of the storage, a compaction or the end of the watch it
+// reads the leases again.
 func (l *Lessor) runFeed(ctx context.Context) {
-	if err := l.follow(ctx); err != nil && ctx.Err() == nil {
-		logrus.Errorf("Lease feed stopped: %v", err)
+	for {
+		err := l.follow(ctx)
+		if ctx.Err() != nil {
+			return
+		}
+		logrus.Warnf("Lease feed stopped, the leases are read again in %s: %v", retryInterval, err)
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(retryInterval):
+		}
 	}
 }
 
