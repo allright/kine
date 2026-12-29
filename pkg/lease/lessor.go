@@ -73,6 +73,10 @@ func (l *Lessor) Grant(ctx context.Context, ttl int64) (int64, error) {
 }
 
 func (l *Lessor) Renew(ctx context.Context, id int64) (int64, error) {
+	// a number of the old kind is the time to live of one key, not a lease
+	if server.IsLegacyLease(id) {
+		return 0, nil
+	}
 	key := recordKey(id)
 	for range renewAttempts {
 		_, record, err := l.storage.Get(ctx, key, 0, false)
@@ -100,6 +104,9 @@ func (l *Lessor) Renew(ctx context.Context, id int64) (int64, error) {
 }
 
 func (l *Lessor) Revoke(ctx context.Context, id int64) error {
+	if server.IsLegacyLease(id) {
+		return server.ErrLeaseNotFound
+	}
 	for range revokeAttempts {
 		_, record, revoked, err := l.storage.Delete(ctx, recordKey(id), 0)
 		if err != nil {
