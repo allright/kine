@@ -171,3 +171,28 @@ func TestListSortedRefusesHugeRange(t *testing.T) {
 		})
 	}
 }
+
+// Backends cannot list all keys at an earlier revision, the SQL ones answer
+// with no keys: a sorted or filtered range of that kind is refused, not
+// answered as if there were none.
+func TestListSortedRefusesAllKeysAtRevision(t *testing.T) {
+	all := []byte{0}
+	tests := []struct {
+		name    string
+		request *etcdserverpb.RangeRequest
+		code    codes.Code
+	}{
+		{"sorted at a revision", &etcdserverpb.RangeRequest{SortTarget: etcdserverpb.RangeRequest_CREATE, Revision: 2}, codes.Unimplemented},
+		{"filtered at a revision", &etcdserverpb.RangeRequest{MaxCreateRevision: 1, Revision: 2}, codes.Unimplemented},
+		{"sorted at the present", &etcdserverpb.RangeRequest{SortTarget: etcdserverpb.RangeRequest_CREATE}, codes.OK},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			tt.request.Key, tt.request.RangeEnd = all, all
+			_, err := New(&hugeBackend{keys: 3}, "", 0, "").Range(t.Context(), tt.request)
+			if status.Code(err) != tt.code {
+				t.Errorf("error = %v, want code %s", err, tt.code)
+			}
+		})
+	}
+}
