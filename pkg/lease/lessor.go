@@ -38,6 +38,10 @@ const revokeAttempts = 5
 // in every kine.
 const maxLeases = 10_000
 
+// maxEnded is how many ended leases the lessor remembers between two
+// reconciles.
+const maxEnded = maxLeases
+
 // errTooManyLeases is returned by Grant at the limit of live leases.
 var errTooManyLeases = status.Error(codes.ResourceExhausted, "etcdserver: too many leases")
 

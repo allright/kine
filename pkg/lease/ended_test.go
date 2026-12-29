@@ -6,6 +6,7 @@ import (
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
+	"time"
 
 	"github.com/k3s-io/kine/pkg/server"
 )
@@ -95,4 +96,52 @@ func TestExistsReadRacingWithEndDoesNotBringLeaseBack(t *testing.T) {
 			t.Errorf("key written under the ended lease is still there after its event: %v", kv)
 		}
 	})
+}
+
+// The lessor does not remember the ended leases for ever: a reconcile drops
+// the ones ended up to the revision of its list, where a record read before
+// the end cannot come from any more. Between two reconciles it remembers no
+// more than maxEnded of them.
+func TestEndedLeasesAreNotRememberedForEver(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx := t.Context()
+		storage := newStorage(t)
+		lessor := New(storage)
+		go lessor.Run(ctx)
+		synctest.Wait()
+		start := time.Now()
+
+		for range 3 {
+			if err := lessor.Revoke(ctx, grant(ctx, t, lessor, 30)); err != nil {
+				t.Fatalf("revoke: %v", err)
+			}
+		}
+		synctest.Wait()
+		if remembered := lessor.rememberedEnded(); remembered != 3 {
+			t.Fatalf("%d ended leases are remembered before the reconcile, want 3", remembered)
+		}
+		sleepUntil(t, start, reconcileInterval+time.Millisecond)
+		if remembered := lessor.rememberedEnded(); remembered != 0 {
+			t.Errorf("%d ended leases are remembered after the reconcile, want 0", remembered)
+		}
+
+		for id := range int64(maxEnded + 5) {
+			lessor.gone(server.FirstLeaseID+id, 1000+id)
+		}
+		if remembered := lessor.rememberedEnded(); remembered > maxEnded {
+			t.Errorf("%d ended leases are remembered, want at most %d", remembered, maxEnded)
+		}
+		// the one ended last is the one a late record is most likely of
+		last := int64(server.FirstLeaseID + maxEnded + 4)
+		if !lessor.endedSince(last, 1000) {
+			t.Error("the lease ended last is not remembered at the limit")
+		}
+	})
+}
+
+// rememberedEnded returns how many ended leases the lessor remembers.
+func (l *Lessor) rememberedEnded() int {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return len(l.ended)
 }
