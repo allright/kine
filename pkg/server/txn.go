@@ -1,7 +1,10 @@
 package server
 
 import (
+	"context"
+
 	"go.etcd.io/etcd/api/v3/etcdserverpb"
+	"google.golang.org/protobuf/proto"
 )
 
 // singleKeyTxn is a transaction that compares the create or the mod revision
@@ -82,4 +85,110 @@ func (t *singleKeyTxn) takeSuccess(op *etcdserverpb.RequestOp) bool {
 // of the transaction.
 func isPlainRead(r *etcdserverpb.RangeRequest) bool {
 	return r != nil && r.Revision == 0 && checkRangeOptions(r) == nil
+}
+
+// holds tells whether the comparison holds for the key as it was read.
+func (t *singleKeyTxn) holds(kv *KeyValue) bool {
+	if kv == nil || t.revision == 0 {
+		return kv == nil && t.revision == 0
+	}
+	if t.target == etcdserverpb.Compare_CREATE {
+		return kv.CreateRevision == t.revision
+	}
+	return kv.ModRevision == t.revision
+}
+
+// singleKeyTxn runs the transaction. The comparison and the write are one
+// step for the storage: the write names the revision it replaces.
+func (l *LimitedServer) singleKeyTxn(ctx context.Context, t singleKeyTxn) (*etcdserverpb.TxnResponse, error) {
+	if t.revision == 0 && t.put != nil {
+		return l.createTxn(ctx, t)
+	}
+	return l.compareTxn(ctx, t)
+}
+
+// createTxn runs a transaction that creates its key when the key is not
+// there.
+func (l *LimitedServer) createTxn(ctx context.Context, t singleKeyTxn) (*etcdserverpb.TxnResponse, error) {
+	rev, err := l.backend.Create(ctx, t.key, t.put.Value, t.put.Lease)
+	if err == nil {
+		return l.txnResponse(ctx, t, true, rev)
+	}
+	if err != ErrKeyExists {
+		return nil, err
+	}
+	rev, _, err = l.backend.Get(ctx, t.key, 0, true)
+	if err != nil {
+		return nil, err
+	}
+	return l.txnResponse(ctx, t, false, rev)
+}
+
+// compareTxn runs a transaction that reads its key, compares it and writes
+// it on the condition that it is still at the revision that was read.
+func (l *LimitedServer) compareTxn(ctx context.Context, t singleKeyTxn) (*etcdserverpb.TxnResponse, error) {
+	rev, kv, err := l.backend.Get(ctx, t.key, 0, true)
+	if err != nil {
+		return nil, err
+	}
+	if !t.holds(kv) {
+		return l.txnResponse(ctx, t, false, rev)
+	}
+	switch {
+	case t.put != nil:
+		rev, _, _, err = l.backend.Update(ctx, t.key, t.put.Value, kv.ModRevision, t.put.Lease)
+	case t.del != nil:
+		rev, _, _, err = l.backend.Delete(ctx, t.key, kv.ModRevision)
+	}
+	if err != nil {
+		return nil, err
+	}
+	return l.txnResponse(ctx, t, true, rev)
+}
+
+// txnResponse answers the operations of the branch in their order. The
+// reads are made at the revision of the transaction: the one of its write,
+// or the one its key was read at.
+func (l *LimitedServer) txnResponse(ctx context.Context, t singleKeyTxn, succeeded bool, rev int64) (*etcdserverpb.TxnResponse, error) {
+	header := &etcdserverpb.ResponseHeader{Revision: rev}
+	branch := t.failure
+	if succeeded {
+		branch = t.success
+	}
+	responses := make([]*etcdserverpb.ResponseOp, len(branch))
+	for i, op := range branch {
+		switch {
+		case op.GetRequestPut() != nil:
+			responses[i] = &etcdserverpb.ResponseOp{Response: &etcdserverpb.ResponseOp_ResponsePut{
+				ResponsePut: &etcdserverpb.PutResponse{Header: header},
+			}}
+		case op.GetRequestDeleteRange() != nil:
+			responses[i] = &etcdserverpb.ResponseOp{Response: &etcdserverpb.ResponseOp_ResponseDeleteRange{
+				ResponseDeleteRange: &etcdserverpb.DeleteRangeResponse{Header: header, Deleted: 1},
+			}}
+		default:
+			read, err := l.readAt(ctx, op.GetRequestRange(), rev)
+			if err != nil {
+				return nil, err
+			}
+			responses[i] = &etcdserverpb.ResponseOp{Response: &etcdserverpb.ResponseOp_ResponseRange{ResponseRange: read}}
+		}
+	}
+	return &etcdserverpb.TxnResponse{Header: header, Succeeded: succeeded, Responses: responses}, nil
+}
+
+// readAt answers a read of a transaction at the revision of the transaction.
+func (l *LimitedServer) readAt(ctx context.Context, r *etcdserverpb.RangeRequest, rev int64) (*etcdserverpb.RangeResponse, error) {
+	at := proto.Clone(r).(*etcdserverpb.RangeRequest)
+	at.Revision = rev
+	resp, err := l.Range(ctx, at)
+	if err != nil {
+		return nil, err
+	}
+	return &etcdserverpb.RangeResponse{
+		Header: &etcdserverpb.ResponseHeader{Revision: rev},
+		Kvs:    toKVs(resp.Kvs...),
+		More:   resp.More,
+		Count:  resp.Count,
+	}, nil
 }
