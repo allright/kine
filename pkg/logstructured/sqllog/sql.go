@@ -573,6 +573,11 @@ func RowsToEvents(rows *sql.Rows, val, prev bool) (server.EventBatch, int64, err
 			batch.Events = append(batch.Events, event)
 		}
 	}
+	// A read that ended on an error is not the whole answer: the catch-up of a
+	// watch would take its rows for all there is and lose the rest.
+	if err := rows.Err(); err != nil {
+		return batch, 0, err
+	}
 	return batch, compact, nil
 }
 
