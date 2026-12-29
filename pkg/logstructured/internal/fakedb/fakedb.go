@@ -75,6 +75,16 @@ func Key(revision int64) string {
 	return fmt.Sprintf("/key-%d", revision)
 }
 
+// Insert commits a row at the revision after the highest one and returns it,
+// as an Append through the log does.
+func (d *DB) Insert(_ context.Context, key string, _, _ bool, _, _ int64, _ []byte) (int64, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	rev := d.maxLocked() + 1
+	d.rows[rev] = key
+	return rev, nil
+}
+
 // InsertFill commits a fill row unless the revision is taken.
 func (d *DB) InsertFill(revision int64) error {
 	d.mu.Lock()
