@@ -98,9 +98,9 @@ func TestExistsReadRacingWithEndDoesNotBringLeaseBack(t *testing.T) {
 	})
 }
 
-// The lessor does not remember the ended leases for ever: a reconcile drops
-// the ones ended up to the revision of its list, where a record read before
-// the end cannot come from any more. Between two reconciles it remembers no
+// The lessor does not remember the ended leases for ever: a reconcile keeps
+// the ones ended since the reconcile before it, a read made before their end
+// may still be answered, and drops the rest. Between two reconciles it remembers no
 // more than maxEnded of them.
 func TestEndedLeasesAreNotRememberedForEver(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
@@ -121,8 +121,12 @@ func TestEndedLeasesAreNotRememberedForEver(t *testing.T) {
 			t.Fatalf("%d ended leases are remembered before the reconcile, want 3", remembered)
 		}
 		sleepUntil(t, start, reconcileInterval+time.Millisecond)
+		if remembered := lessor.rememberedEnded(); remembered != 3 {
+			t.Errorf("%d ended leases are remembered after the first reconcile, want 3", remembered)
+		}
+		sleepUntil(t, start, 2*reconcileInterval+time.Millisecond)
 		if remembered := lessor.rememberedEnded(); remembered != 0 {
-			t.Errorf("%d ended leases are remembered after the reconcile, want 0", remembered)
+			t.Errorf("%d ended leases are remembered after the second reconcile, want 0", remembered)
 		}
 
 		for id := range int64(maxEnded + 5) {

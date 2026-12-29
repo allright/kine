@@ -127,15 +127,22 @@ func (l *Lessor) forget(id, revision int64) {
 }
 
 // gone drops the lease whose record was deleted at the revision, and
-// remembers the delete until the next reconcile: a record of the lease read
-// before the delete may still be on its way to the lessor.
+// remembers the delete until the second reconcile from now, and for no more
+// than maxEnded leases: a record of the lease read before the delete may still
+// be on its way to the lessor.
 func (l *Lessor) gone(id, revision int64) {
 	l.forget(id, revision)
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	if l.ended[id] < revision {
-		l.ended[id] = revision
+	if l.ended[id] >= revision {
+		return
 	}
+	if len(l.ended) >= maxEnded {
+		// so many ends in two minutes: the earlier ones are let go, a late
+		// record of one of them is dropped by the next reconcile
+		clear(l.ended)
+	}
+	l.ended[id] = revision
 }
 
 // endedSince tells whether the lessor has seen the record of the lease

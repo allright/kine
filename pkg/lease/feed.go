@@ -146,6 +146,14 @@ func (l *Lessor) forgetMissing(listed map[int64]struct{}, revision int64) {
 			delete(l.granted, id)
 		}
 	}
+	for id, ended := range l.ended {
+		// ended before the reconcile before this one: a read made before
+		// that delete has been answered since
+		if ended <= l.reconciled {
+			delete(l.ended, id)
+		}
+	}
+	l.reconciled = revision
 	for id := range l.broken {
 		if _, there := listed[id]; !there {
 			delete(l.broken, id)

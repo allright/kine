@@ -75,9 +75,13 @@ type Lessor struct {
 	// keys are the keys under the leases.
 	keys keyIndex
 	// ended are the leases whose record the lessor has seen deleted, with the
-	// revision of the delete, since the last reconcile: a record read before
-	// the delete and looked at after it is not a lease.
+	// revision of the delete: a record read before the delete and looked at
+	// after it is not a lease. A reconcile drops the ones ended before the
+	// reconcile before it.
 	ended map[int64]int64
+	// reconciled is the revision up to which the last reconcile has read
+	// the leases.
+	reconciled int64
 	// orphaned are the leases ended by another kine that had keys then,
 	// with the time at which the lessor looks at what is left of them.
 	orphaned map[int64]time.Time
