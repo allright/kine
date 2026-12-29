@@ -1,0 +1,98 @@
+package lease
+
+import (
+	"context"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"testing/synctest"
+
+	"github.com/k3s-io/kine/pkg/server"
+)
+
+// endedAfterRead is a storage where a lease is ended right after a read of
+// its record: the read answers with the record, and by the time the caller
+// has the answer the record is deleted and the lessor has got the event of
+// the delete. Its watch brings no write of a record, so that the lessor
+// learns of a lease only by reading.
+type endedAfterRead struct {
+	server.Backend
+	t *testing.T
+	// armed is set for the one read that loses the race.
+	armed atomic.Bool
+}
+
+func (s *endedAfterRead) Watch(ctx context.Context, revision int64) server.WatchResult {
+	result := s.Backend.Watch(ctx, revision)
+	seen := make(chan server.EventBatch)
+	events := result.Eventc
+	go func() {
+		defer close(seen)
+		for batch := range events {
+			kept := batch
+			kept.Events = nil
+			for _, event := range batch.Events {
+				if event.Delete || !strings.HasPrefix(event.KV.Key, recordPrefix) {
+					kept.Events = append(kept.Events, event)
+				}
+			}
+			select {
+			case seen <- kept:
+			case <-ctx.Done():
+				return
+			}
+		}
+	}()
+	result.Eventc = seen
+	return result
+}
+
+func (s *endedAfterRead) Get(ctx context.Context, key string, revision int64, keysOnly bool) (int64, *server.KeyValue, error) {
+	current, kv, err := s.Backend.Get(ctx, key, revision, keysOnly)
+	if strings.HasPrefix(key, recordPrefix) && s.armed.CompareAndSwap(true, false) {
+		if _, _, ended, err := s.Backend.Delete(ctx, key, 0); err != nil || !ended {
+			s.t.Errorf("ending the lease of %s after the read: ended %v, error %v", key, ended, err)
+		}
+		// the lessor takes the event of the delete before the read is answered
+		synctest.Wait()
+	}
+	return current, kv, err
+}
+
+// A write under a lease asks whether the lease is there. The lessor does
+// not know the lease and reads its record; the lease is ended elsewhere
+// after the read, and the event of the delete comes before the answer of
+// the read is looked at. The lease is not there: the answer says so, and a
+// key written under it all the same is deleted at its event and does not
+// wait for the time to live of a lease that has ended.
+func TestExistsReadRacingWithEndDoesNotBringLeaseBack(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx := t.Context()
+		inner := newStorage(t)
+		storage := &endedAfterRead{Backend: inner, t: t}
+		lessor := New(storage)
+		go lessor.Run(ctx)
+		synctest.Wait()
+
+		id := grant(ctx, t, New(inner), 30)
+		synctest.Wait()
+		storage.armed.Store(true)
+		exists, err := lessor.Exists(ctx, id)
+		if err != nil {
+			t.Fatalf("Exists: %v", err)
+		}
+		if exists {
+			t.Error("Exists says the lease is there after the event of its end")
+		}
+		if lessor.knows(id) {
+			t.Error("the ended lease is back in the memory of the lessor")
+		}
+
+		const key = "/locks/late"
+		putUnder(ctx, t, inner, key, id)
+		synctest.Wait()
+		if kv := keyStored(ctx, t, inner, key); kv != nil {
+			t.Errorf("key written under the ended lease is still there after its event: %v", kv)
+		}
+	})
+}
