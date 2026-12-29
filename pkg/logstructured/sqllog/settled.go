@@ -28,6 +28,12 @@ func (s *settledRevision) advance(rev int64, ready bool) {
 	}
 }
 
+func (s *settledRevision) current() int64 {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.rev
+}
+
 // wait returns the revision once it is ready and has reached rev.
 func (s *settledRevision) wait(ctx context.Context, rev int64) (int64, error) {
 	for {
