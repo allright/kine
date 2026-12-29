@@ -281,6 +281,12 @@ func (d *docker) remove(failed bool) {
 	}
 }
 
+// kineName is what the sessions of a kine are called in the database, in
+// the column application_name of pg_stat_activity.
+func kineName(i int) string {
+	return fmt.Sprintf("kine-%d", i)
+}
+
 func inputName(i int) string {
 	return fmt.Sprintf("input%d", i)
 }
@@ -504,6 +510,8 @@ func newStand(t *testing.T, options standOptions) *stand {
 		s.inputs[i] = input{d: d, name: inputName(i)}
 		s.inputs[i].restore(t)
 		s.through[i] = d.dsn(d.inputs[i], name)
+		// the sessions of a kine in the database carry its name
+		own := s.through[i] + "&application_name=" + kineName(i)
 		bin := options.binaries[i]
 		if bin == "" {
 			bin = d.bin
@@ -516,7 +524,7 @@ func newStand(t *testing.T, options standOptions) *stand {
 		}
 		s.kines[i] = &kine{
 			d: d, name: fmt.Sprintf("kine %d", i), bin: link, listen: freeAddress(t),
-			dsn: s.through[i], log: link + ".log",
+			dsn: own, log: link + ".log",
 		}
 		// one after another: the first one makes the database
 		s.kines[i].start(t)

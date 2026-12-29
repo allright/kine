@@ -4,6 +4,8 @@ package ha
 
 import (
 	"context"
+	"database/sql"
+	"errors"
 	"fmt"
 	"math/rand/v2"
 	"os"
@@ -394,4 +396,73 @@ func sleep(ctx context.Context, d time.Duration) bool {
 	case <-time.After(d):
 		return true
 	}
+}
+
+// The row of the lock key that the first kine inserts commits 2 seconds
+// late: a trigger holds it when it is inserted, with its number, and not
+// committed. A row held before it is inserted shows nothing: the other
+// kine takes the missing number for a row of its own. Meanwhile a
+// client of the second kine comes for the lock, and its key gets a higher
+// number and commits at once. The second kine may not tell its client that
+// it has the lock: the row with the lower number is still to come. The
+// first client gets the lock, the second one after it.
+//
+// A kine that answers the acquire without waiting for the rows below it
+// gives the lock to both: this is the test that shows the stand sees two
+// holders.
+func TestLateCommitDoesNotGrantTwice(t *testing.T) {
+	const (
+		late = 2 * time.Second
+		ttl  = 60
+	)
+	s := newStand(t, standOptions{})
+	db, err := sql.Open("pgx", s.database)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	hold := fmt.Sprintf(`CREATE FUNCTION ha_late() RETURNS trigger AS $$
+		BEGIN
+			IF current_setting('application_name') = '%s' AND NEW.name LIKE '%s/%%' AND NEW.deleted = 0 THEN
+				PERFORM pg_sleep(%d);
+			END IF;
+			RETURN NEW;
+		END $$ LANGUAGE plpgsql`, kineName(0), lockName, late/time.Second)
+	for _, statement := range []string{hold, "CREATE TRIGGER ha_late AFTER INSERT ON kine FOR EACH ROW EXECUTE FUNCTION ha_late()"} {
+		if _, err := db.ExecContext(t.Context(), statement); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	a, b := s.contender("a", 0), s.contender("b", 1)
+	a.ttl, b.ttl = ttl, ttl
+	first := a.contend(t.Context(), 0)
+	sent := s.wait(t, first, patience, txnSent, refused)
+	err = eventually(patience, func(ctx context.Context) error {
+		var held int
+		if err := db.QueryRowContext(ctx, "SELECT count(*) FROM pg_stat_activity WHERE wait_event = 'PgSleep'").Scan(&held); err != nil {
+			return err
+		}
+		if held == 0 {
+			return errors.New("no insert is held by the trigger")
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("the insert of the first kine: %v", err)
+	}
+	second := b.contend(t.Context(), 0)
+
+	answered := s.wait(t, first, patience, txnAnswered, refused)
+	if took := answered.at.Sub(sent.at); answered.kind != txnAnswered || took < late {
+		t.Fatalf("the acquire of the first client: %s %s after %s, want an answer not earlier than %s: the trigger has not held its row", answered.kind, answered.note, took, late)
+	}
+	s.wait(t, second, patience, watching, acquired, acquiredDead, refused)
+	if taken := s.wait(t, first, patience, acquired, acquiredDead, refused); taken.kind != acquired {
+		t.Fatalf("the first client, whose key has the lower revision, has not got the lock: %s %s", taken.kind, taken.note)
+	}
+	wantUnlocked(t, s, first)
+	gaveUp, got := wantHandOver(t, s, first, second)
+	measured(t, "from the release to the lock of the next", got.Sub(gaveUp))
+	wantUnlocked(t, s, second)
 }
