@@ -17,6 +17,11 @@ var _ server.Lessor = (*Lessor)(nil)
 // grantAttempts is how many lease numbers Grant tries before it gives up.
 const grantAttempts = 10
 
+// maxTTL is the longest time to live of a lease, in seconds: a longer one
+// could be taken for a lease number where a number of the old kind is a
+// time to live.
+const maxTTL = server.FirstLeaseID - 1
+
 // errNoFreeID is returned by Grant when every number it tried is taken.
 var errNoFreeID = status.Error(codes.Unavailable, "etcdserver: no free lease ID found")
 
@@ -32,6 +37,9 @@ func New(storage server.Backend) *Lessor {
 }
 
 func (l *Lessor) Grant(ctx context.Context, ttl int64) (int64, error) {
+	if ttl < 1 || ttl > maxTTL {
+		return 0, server.ErrLeaseTTLTooLarge
+	}
 	for range grantAttempts {
 		id := l.newID()
 		// the record is under no lease: the key expiry would delete it otherwise
