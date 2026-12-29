@@ -92,16 +92,10 @@ func (l *LimitedServer) listSorted(ctx context.Context, key, end string, revisio
 		return nil, unsupported("sorted or filtered range of all keys at a revision")
 	}
 
-	// This is how a session reads the queue of a mutex or an election, and
-	// it opens its watch from the revision of the answer. The highest
-	// revision of the storage may be above a row that is still to commit: a
-	// delete of the key the session waits for, committed below it, would
-	// never be sent to that watch. So the read is made at the settled
-	// revision, where a backend has one, and answered with it.
 	settled := int64(0)
 	if revision == 0 && key != "" && l.waiter != nil {
 		var err error
-		if settled, err = l.waiter.SettledRevision(ctx); err != nil {
+		if settled, err = l.settledForRead(ctx); err != nil {
 			return nil, err
 		}
 		revision = settled
@@ -138,4 +132,22 @@ func (l *LimitedServer) listSorted(ctx context.Context, key, end string, revisio
 		More:   more,
 		Count:  count,
 	}, nil
+}
+
+// settledForRead returns the revision a read of the queue of a mutex or an
+// election is made at and answered with. The session opens its watch from
+// the revision of the answer, and the highest revision of the storage may
+// be above a row that is still to commit: a delete of the key the session
+// waits for, committed below it, would never be sent to that watch. So the
+// read is made at the settled revision, once that has reached the highest
+// revision of the storage: every write answered before the read is in it.
+func (l *LimitedServer) settledForRead(ctx context.Context) (int64, error) {
+	current, err := l.backend.CurrentRevision(ctx)
+	if err != nil {
+		return 0, err
+	}
+	if err := l.waiter.WaitSettled(ctx, current); err != nil {
+		return 0, err
+	}
+	return l.waiter.SettledRevision(ctx)
 }

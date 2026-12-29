@@ -68,7 +68,7 @@ What kine refuses on purpose or answers in its own way. The tests of kine itself
 | `Txn` of a recipe under a lease number below 2^30 | `ErrLeaseNotFound` unless granted | always `ErrLeaseNotFound`: such a number is the time to live of a key of kube-apiserver | `TestRecipeTxnRejectsLegacyLease` |
 | `Txn` of one key written by others at each of 5 attempts | runs it | `Unavailable` | `TestTxnRetriesWhenKeyChangesUnderneath` |
 | `Txn` that creates its key on a backend without an order of revisions (NATS) | runs it | `InvalidArgument`, as before | `TestCreateOnBackendWithoutWaiter` |
-| `Range` sorted or filtered by create revision, without a revision | answers at the current revision | answers at the settled revision, the highest one below which no row can still appear, and puts it in the header; rows above it are left out | `TestSortedRangeReadsAtSettledRevision` |
+| `Range` sorted or filtered by create revision, without a revision | answers at the current revision | waits until no row can still appear below the highest revision of the storage, then answers at the settled revision and puts it in the header; a read stands while a row of the log is being committed late | `TestSortedRangeReadsAtSettledRevision` |
 | `Alarm` with `ACTIVATE` | raises the alarm | refused; there are no alarms | `TestAlarmActivateRejected` |
 | `MemberUpdate`, `MemberList` | members have numbers of their own, peer addresses are stored | one member with the number 0; peer addresses are kept in memory until a restart, by each kine for itself | `TestMemberUpdateIsReturnedByMemberList` |
 | `MemberUpdate` with peer addresses that are not URLs, or none | the server takes them, its client checks them | `InvalidArgument` | `TestMemberUpdateBadPeerURLs` |
