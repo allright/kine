@@ -1,12 +1,91 @@
 package lease
 
-import "testing"
+import (
+	"context"
+	"testing"
+	"testing/synctest"
+	"time"
+
+	"github.com/k3s-io/kine/pkg/server"
+)
+
+// unwatched is a storage whose watch never brings an event: the lessor
+// knows only what it reads and writes itself.
+type unwatched struct {
+	server.Backend
+}
+
+func (unwatched) Watch(context.Context, int64) server.WatchResult {
+	return server.WatchResult{Eventc: make(chan server.EventBatch), Errorc: make(chan error)}
+}
+
+// sleepUntil sleeps until the virtual time is the given time after start,
+// and until the lessor has done all it can do by then.
+func sleepUntil(t *testing.T, start time.Time, after time.Duration) {
+	t.Helper()
+	time.Sleep(time.Until(start.Add(after)))
+	synctest.Wait()
+}
+
+// grant returns a new lease of the lessor.
+func grant(ctx context.Context, t *testing.T, lessor *Lessor, ttl int64) int64 {
+	t.Helper()
+	id, err := lessor.Grant(ctx, ttl)
+	if err != nil {
+		t.Fatalf("grant: %v", err)
+	}
+	return id
+}
+
+// renewElsewhere rewrites the record of the lease the way a renewal through
+// another kine does.
+func renewElsewhere(ctx context.Context, t *testing.T, storage server.Backend, id int64) {
+	t.Helper()
+	record := stored(ctx, t, storage, id)
+	if record == nil {
+		t.Fatalf("no record of the lease %d to renew", id)
+	}
+	if _, _, renewed, err := storage.Update(ctx, record.Key, record.Value, record.ModRevision, 0); err != nil || !renewed {
+		t.Fatalf("renewal of the lease %d: renewed %v, error %v", id, renewed, err)
+	}
+}
 
 // A lease was renewed and the lessor has not seen the renewal: when its
 // timer fires the delete does not go through, the lease stays and the timer
 // is set again.
 func TestExpiryIsConditional(t *testing.T) {
-	t.Skip("TODO: not written yet")
+	synctest.Test(t, func(t *testing.T) {
+		ctx := t.Context()
+		storage := newStorage(t)
+		lessor := New(unwatched{storage})
+		go lessor.Run(ctx)
+		start := time.Now()
+
+		id := grant(ctx, t, lessor, 10)
+		sleepUntil(t, start, 5*time.Second)
+		renewElsewhere(ctx, t, storage, id)
+		renewed := stored(ctx, t, storage, id).ModRevision
+
+		// the timer of the grant fires at 10 s
+		sleepUntil(t, start, 10*time.Second+time.Millisecond)
+		record := stored(ctx, t, storage, id)
+		if record == nil {
+			t.Fatalf("the lease is gone 10 s after its grant, 5 s after its renewal")
+		}
+		if record.ModRevision != renewed {
+			t.Errorf("record of the lease is at the revision %d, want the revision %d of the renewal", record.ModRevision, renewed)
+		}
+
+		// the timer set again at 10 s fires at 20 s
+		sleepUntil(t, start, 20*time.Second-time.Millisecond)
+		if stored(ctx, t, storage, id) == nil {
+			t.Errorf("the lease is gone before 20 s: the timer was not set for the whole time to live again")
+		}
+		sleepUntil(t, start, 20*time.Second+time.Millisecond)
+		if stored(ctx, t, storage, id) != nil {
+			t.Errorf("the lease is still there after 20 s: the timer was not set again")
+		}
+	})
 }
 
 // A lease granted by another kine is deleted later than a lease of this one
