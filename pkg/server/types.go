@@ -46,6 +46,19 @@ type Backend interface {
 	Compact(ctx context.Context, revision int64) (int64, error)
 }
 
+// RevisionWaiter is implemented by a backend that hands out events strictly in
+// the order of revisions. The settled revision is the revision up to which
+// every row has been seen and its event sent to watchers; no event at or
+// below it can still appear.
+type RevisionWaiter interface {
+	// WaitSettled returns when the settled revision has reached rev.
+	// The only error is the one of the context.
+	WaitSettled(ctx context.Context, rev int64) error
+	// SettledRevision returns the settled revision, once the backend has
+	// read the log that was there when it started.
+	SettledRevision(ctx context.Context) (int64, error)
+}
+
 type Dialect interface {
 	ListCurrent(ctx context.Context, key, end string, limit int64, includeDeleted, keysOnly bool) (*sql.Rows, error)
 	List(ctx context.Context, key, end string, limit, revision int64, includeDeleted, keysOnly bool) (*sql.Rows, error)
