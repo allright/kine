@@ -425,3 +425,28 @@ func TestKeysGoWhenLeaseEndedElsewhere(t *testing.T) {
 		wantKeys(ctx, t, storage, false, "after the grace period", first, second)
 	})
 }
+
+// Another kine has ended a lease and has not deleted its keys, and the
+// lessor got no event of it. The reconcile drops the lease, and its keys
+// are deleted then.
+func TestKeysGoWhenReconcileDropsLease(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx := t.Context()
+		inner := newStorage(t)
+		lessor := New(leaseBlind{inner})
+		go lessor.Run(ctx)
+		synctest.Wait()
+		start := time.Now()
+
+		id := grant(ctx, t, lessor, 300)
+		const first, second = "/locks/a", "/locks/b"
+		putUnder(ctx, t, inner, first, id)
+		putUnder(ctx, t, inner, second, id)
+		sleepUntil(t, start, 3*time.Second)
+		endElsewhere(ctx, t, inner, id)
+		sleepUntil(t, start, reconcileInterval-time.Millisecond)
+		wantKeys(ctx, t, inner, true, "before the reconcile", first, second)
+		sleepUntil(t, start, reconcileInterval+time.Millisecond)
+		wantKeys(ctx, t, inner, false, "after the reconcile", first, second)
+	})
+}
