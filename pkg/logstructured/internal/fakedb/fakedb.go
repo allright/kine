@@ -170,15 +170,47 @@ func (d *DB) fail(method string) error {
 	return d.FailFunc(method)
 }
 
-// BeginTx fails: compaction is not a part of this table.
+// BeginTx returns a transaction that can move the compact revision. It removes
+// no rows: every row of this table has a key of its own.
 func (d *DB) BeginTx(context.Context, *sql.TxOptions) (server.Transaction, error) {
 	d.mu.Lock()
 	d.txs++
 	d.mu.Unlock()
-	return nil, errors.New("fakedb has no transactions")
+	return tx{d: d}, nil
 }
 
+// tx applies its changes at once. Methods compaction does not call are left
+// to the embedded nil interface.
+type tx struct {
+	server.Transaction
+	d *DB
+}
+
+func (t tx) Commit() error   { return nil }
+func (t tx) MustCommit()     {}
+func (t tx) Rollback() error { return nil }
+func (t tx) MustRollback()   {}
+
+func (t tx) CurrentRevision(context.Context) (int64, error) {
+	t.d.mu.Lock()
+	defer t.d.mu.Unlock()
+	return t.d.maxLocked(), nil
+}
+
+func (t tx) GetCompactRevision(ctx context.Context) (int64, error) {
+	return t.d.GetCompactRevision(ctx)
+}
+
+func (t tx) SetCompactRevision(_ context.Context, revision int64) error {
+	t.d.CompactTo(revision)
+	return nil
+}
+
+func (t tx) Compact(context.Context, int64, int64) (int64, error) { return 0, nil }
+
 func (d *DB) IsTxRetry(error) bool { return false }
+
+func (d *DB) PostCompact(context.Context) error { return nil }
 
 func (d *DB) GetCompactRevision(context.Context) (int64, error) {
 	if err := d.fail("GetCompactRevision"); err != nil {

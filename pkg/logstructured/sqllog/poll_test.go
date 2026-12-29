@@ -33,6 +33,7 @@ func startPollWith(t *testing.T, db *fakedb.DB, cfg drivers.Config) (*SQLLog, ch
 	wg := &sync.WaitGroup{}
 	cfg.PollInterval = time.Second
 	cfg.PollBatchSize = 500
+	cfg.CompactBatchSize = 1000
 	s := New(db, wg, &cfg)
 	s.ctx = ctx
 	events, err := s.startWatch()
@@ -611,5 +612,35 @@ func TestFailedStartLeavesNoCompactor(t *testing.T) {
 		if n := db.Transactions(); n != 1 {
 			t.Errorf("%d compactions in one interval, want 1", n)
 		}
+	})
+}
+
+// TestCompactionStaysBelowGap: the poll stands on the missing revision 10,
+// the rows 11-31 are visible and a compaction up to revision 20 is asked for.
+// It goes no further than revision 9, which the poll has reached: revision 10
+// stays a gap and nothing is sent until its row is visible.
+func TestCompactionStaysBelowGap(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		db := fakedb.New(t)
+		db.PutRange(1, 9)
+		db.FillFunc = func(context.Context, int64) error { return errFill }
+		s, events := startPoll(t, db)
+		db.PutRange(11, 30)
+		// A write through this server makes revision 31 its current one.
+		if rev, err := s.Append(t.Context(), &server.Event{KV: &server.KeyValue{Key: fakedb.Key(31)}}); err != nil || rev != 31 {
+			t.Fatalf("append returned revision %d, %v; want 31", rev, err)
+		}
+		wantSent(t, sentWithin(t, events, 5*time.Second))
+
+		if _, err := s.Compact(t.Context(), 20); err != nil {
+			t.Fatal(err)
+		}
+		if compact, _ := db.GetCompactRevision(t.Context()); compact != 9 {
+			t.Errorf("the log was compacted to revision %d, want 9, where the poll stands", compact)
+		}
+		wantSent(t, sentWithin(t, events, 10*time.Second))
+
+		db.Put(10)
+		wantSent(t, sentWithin(t, events, 5*time.Second), revisions(10, 31)...)
 	})
 }
