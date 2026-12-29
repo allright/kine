@@ -92,9 +92,31 @@ func TestFeedRestartsAfterCompaction(t *testing.T) {
 }
 
 // A lease is in the storage and no event of it came: after the reconcile it
-// is known to the lessor and ends in its time.
+// is known to the lessor and ends in its time. The reconcile is once a
+// minute.
 func TestReconcileFindsMissedLease(t *testing.T) {
-	t.Skip("TODO: not written yet")
+	synctest.Test(t, func(t *testing.T) {
+		ctx := t.Context()
+		storage := newStorage(t)
+		granter, lessor := New(storage), New(unwatched{storage})
+		lessor.jitter = 0
+		go lessor.Run(ctx)
+		synctest.Wait()
+		start := time.Now()
+
+		sleepUntil(t, start, 5*time.Second)
+		id := grant(ctx, t, granter, 10)
+
+		// found at 60 s, ended 10 s and the grace period of 2 s later
+		sleepUntil(t, start, 72*time.Second-time.Millisecond)
+		if stored(ctx, t, storage, id) == nil {
+			t.Fatalf("the lease is gone before 72 s: it was found before the reconcile, or ended early")
+		}
+		sleepUntil(t, start, 72*time.Second+time.Millisecond)
+		if stored(ctx, t, storage, id) != nil {
+			t.Errorf("the lease is still there after 72 s: the reconcile has not found it")
+		}
+	})
 }
 
 // After the context of Run is cancelled no goroutine of the lessor is left
