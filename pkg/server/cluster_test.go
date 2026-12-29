@@ -61,3 +61,22 @@ func TestMemberUpdateUnknownMember(t *testing.T) {
 	}
 	checkMember(t, kv, clientURL, []string{clientURL})
 }
+
+// Peer addresses that are not URLs, or none at all, are refused like in etcd,
+// and the list of members does not change.
+func TestMemberUpdateBadPeerURLs(t *testing.T) {
+	for name, peerURLs := range map[string][]string{
+		"none":      nil,
+		"not a URL": {"https://10.0.0.1:2380", "10.0.0.2"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			kv := server.New(nil, "http", 0, "")
+			const clientURL = "http://127.0.0.1:2379"
+
+			if _, err := kv.MemberUpdate(t.Context(), &etcdserverpb.MemberUpdateRequest{PeerURLs: peerURLs}); !errors.Is(err, rpctypes.ErrGRPCMemberBadURLs) {
+				t.Errorf("update to %q: error %v, want %v", peerURLs, err, rpctypes.ErrGRPCMemberBadURLs)
+			}
+			checkMember(t, kv, clientURL, []string{clientURL})
+		})
+	}
+}
