@@ -143,6 +143,9 @@ This section provides an overview of the sections listed in the block flow diagr
   - Queries for new rows inserted by other writers sharing the same backend database
   - Select is woken early by notify channel which suggests a new revision to check 
   - Creates fills if jumps in revision ID are observed - ensures that events observe a strict linear sequence without missing any rows
+  - Never passes a missing revision before its row or fill is visible; each attempt to fill is bounded by 2 seconds and repeated. Revisions at or below the compact revision are not gaps
+  - Starts at the compact revision and sends nothing until it has passed the revision that was current at start
+  - The revision it has reached is the settled revision; `WaitSettled` and `SettledRevision` of the log read it
   - Converts `[]row` to `[]event` batch and sends to broadcaster channel  
     Broadcaster channel has no queue
 

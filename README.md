@@ -26,6 +26,14 @@ If you want to run multiple Kine instances (or multiple K3s server nodes, using 
 * The SQLite backend does not support use of temporary or in-memory databases; use the Memory backend instead.
 * The SQLite backend does not not support running multiple instances against a shared DB file; either on a single host, or on shared storage mounted by multiple hosts.
 
+## Order of Events
+
+Kine sends the events of the SQL backends strictly in the order of revisions. A revision whose row is not visible yet - its insert is still open in another session - holds back every event after it until the row, or the fill record kine puts in its place, is visible.
+* While such an insert is open, watches through this Kine instance wait. Nothing is lost or repeated when it commits.
+* At start Kine reads the log from the compact revision to the current one, to close the gaps left there. With compaction disabled (`--compact-interval=0`) this is the whole log.
+* Kine stops when the highest revision of the database stays below a revision it has already sent, as after a restore of the database from an older copy.
+* On MySQL it has not been verified that the insert of a fill record waits for the open insert of the same revision, as it does on PostgreSQL.
+
 ## Developer Documentation
 
 A high level flow diagram and overview of code structure is available at [docs/flow.md](/docs/flow.md).
