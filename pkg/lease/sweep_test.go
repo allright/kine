@@ -56,3 +56,30 @@ func TestLeasesEndBeforeKeysOfOthersAreDeleted(t *testing.T) {
 		wantKeys(ctx, t, inner, false, "after the two deletes of 5 s", firstKey, secondKey)
 	})
 }
+
+// The event of a key under a lease that has ended comes, and the delete of
+// the key takes 5 seconds. The events go on meanwhile: a lease granted
+// elsewhere right after is known to the lessor at once, and a write under
+// it costs no read of the storage.
+func TestEventsGoOnWhileKeysAreDeleted(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx := t.Context()
+		inner := newStorage(t)
+		lessor := New(slowKeyDelete{inner})
+		go lessor.Run(ctx)
+		synctest.Wait()
+		start := time.Now()
+
+		const key = "/locks/late"
+		putUnder(ctx, t, inner, key, server.FirstLeaseID+7)
+		synctest.Wait()
+		id := grant(ctx, t, New(inner), 30)
+		synctest.Wait()
+		if !lessor.knows(id) {
+			t.Error("the lessor has not got the event of a grant while a key is deleted")
+		}
+		wantKeys(ctx, t, inner, true, "before the delete of 5 s is done", key)
+		sleepUntil(t, start, keyDeleteTime+time.Millisecond)
+		wantKeys(ctx, t, inner, false, "after the delete of 5 s", key)
+	})
+}
