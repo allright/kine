@@ -14,10 +14,6 @@ import (
 var _ etcdserverpb.KVServer = (*KVServerBridge)(nil)
 
 func (k *KVServerBridge) Range(ctx context.Context, r *etcdserverpb.RangeRequest) (*etcdserverpb.RangeResponse, error) {
-	if r.MaxCreateRevision != 0 {
-		return nil, unsupported("maxCreateRevision")
-	}
-
 	if r.SortTarget != etcdserverpb.RangeRequest_CREATE {
 		if r.SortOrder != 0 {
 			return nil, unsupported("sortOrder")
@@ -38,10 +34,6 @@ func (k *KVServerBridge) Range(ctx context.Context, r *etcdserverpb.RangeRequest
 
 	if r.MinCreateRevision != 0 {
 		return nil, unsupported("minCreateRevision")
-	}
-
-	if r.MaxCreateRevision != 0 {
-		return nil, unsupported("maxCreateRevision")
 	}
 
 	if r.MaxModRevision != 0 {

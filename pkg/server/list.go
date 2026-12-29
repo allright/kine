@@ -25,7 +25,7 @@ func (l *LimitedServer) list(ctx context.Context, r *etcdserverpb.RangeRequest) 
 		revision = r.Revision
 	}
 
-	if !r.CountOnly && r.SortTarget == etcdserverpb.RangeRequest_CREATE {
+	if !r.CountOnly && (r.SortTarget == etcdserverpb.RangeRequest_CREATE || r.MaxCreateRevision != 0) {
 		return l.listSorted(ctx, key, end, revision, r)
 	}
 
@@ -78,8 +78,8 @@ func (l *LimitedServer) list(ctx context.Context, r *etcdserverpb.RangeRequest) 
 	}, nil
 }
 
-// listSorted answers a list sorted by create revision. The backend returns keys
-// in the order of their names, so the limit applies only after sorting.
+// listSorted answers a list sorted or filtered by create revision. The backend
+// can do neither, so the limit applies only after both.
 func (l *LimitedServer) listSorted(ctx context.Context, key, end string, revision int64, r *etcdserverpb.RangeRequest) (*RangeResponse, error) {
 	currentRev, kvs, err := l.backend.List(ctx, key, end, 0, revision, r.KeysOnly)
 	logrus.Tracef("LIST SORTED key=%s, end=%s, revision=%d, currentRev=%d count=%d, limit=%d, keysOnly=%v", key, end, revision, currentRev, len(kvs), r.Limit, r.KeysOnly)
@@ -87,8 +87,12 @@ func (l *LimitedServer) listSorted(ctx context.Context, key, end string, revisio
 		return nil, err
 	}
 
+	// the count is that of the whole range, as in etcd
 	count := int64(len(kvs))
-	sortKVs(kvs, r.SortOrder)
+	kvs = pruneByRevision(kvs, r.MaxCreateRevision)
+	if r.SortTarget == etcdserverpb.RangeRequest_CREATE {
+		sortKVs(kvs, r.SortOrder)
+	}
 	more := r.Limit > 0 && int64(len(kvs)) > r.Limit
 	if more {
 		kvs = kvs[:r.Limit]
