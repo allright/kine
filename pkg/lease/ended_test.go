@@ -149,3 +149,47 @@ func (l *Lessor) rememberedEnded() int {
 	defer l.mu.Unlock()
 	return len(l.ended)
 }
+
+// endedAfterRenew is a storage where a lease is ended right after a renewal
+// of it: the write of the record goes through, and by the time the caller
+// has the answer the record is deleted and the lessor has got the event of
+// the delete.
+type endedAfterRenew struct {
+	server.Backend
+	t *testing.T
+}
+
+func (s *endedAfterRenew) Update(ctx context.Context, key string, value []byte, revision, lease int64) (int64, *server.KeyValue, bool, error) {
+	current, kv, updated, err := s.Backend.Update(ctx, key, value, revision, lease)
+	if strings.HasPrefix(key, recordPrefix) && updated {
+		if _, _, ended, err := s.Backend.Delete(ctx, key, 0); err != nil || !ended {
+			s.t.Errorf("ending the lease of %s after the renewal: ended %v, error %v", key, ended, err)
+		}
+		synctest.Wait()
+	}
+	return current, kv, updated, err
+}
+
+// A lease is renewed and then revoked elsewhere, and the event of the
+// revoke comes before the lessor takes note of its own renewal. The lease
+// is not there: the renewal does not bring it back into the memory.
+func TestRenewRacingWithEndDoesNotBringLeaseBack(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx := t.Context()
+		lessor := New(&endedAfterRenew{Backend: newStorage(t), t: t})
+		go lessor.Run(ctx)
+		synctest.Wait()
+
+		id := grant(ctx, t, lessor, 30)
+		synctest.Wait()
+		if _, err := lessor.Renew(ctx, id); err != nil {
+			t.Fatalf("renew: %v", err)
+		}
+		if lessor.knows(id) {
+			t.Error("the ended lease is back in the memory of the lessor after its renewal")
+		}
+		if exists, err := lessor.Exists(ctx, id); err != nil || exists {
+			t.Errorf("Exists after the end of the lease = %v, %v, want false", exists, err)
+		}
+	})
+}
