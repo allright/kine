@@ -77,17 +77,35 @@ func (l *Lessor) follow(ctx context.Context) error {
 	}
 }
 
-// readAll takes note of every lease in the storage and returns the revision
-// they were read at.
+// readAll makes what the lessor knows the same as the leases in the
+// storage, and returns the revision they were read at.
 func (l *Lessor) readAll(ctx context.Context) (int64, error) {
 	revision, records, err := l.list(ctx)
 	if err != nil {
 		return 0, err
 	}
+	listed := make(map[int64]struct{}, len(records))
 	for _, record := range records {
-		l.note(record)
+		if id, ok := l.note(record); ok {
+			listed[id] = struct{}{}
+		}
 	}
+	l.forgetMissing(listed, revision)
 	return revision, nil
+}
+
+// forgetMissing drops the leases that were not in the list of the storage.
+// A lease the lessor has seen written after the revision of the list stays:
+// the list could not have it.
+func (l *Lessor) forgetMissing(listed map[int64]struct{}, revision int64) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	for id, known := range l.leases {
+		if _, there := listed[id]; !there && known.revision <= revision {
+			delete(l.leases, id)
+			delete(l.granted, id)
+		}
+	}
 }
 
 // list returns the records of all leases at one revision, and the revision.
@@ -121,16 +139,18 @@ func (l *Lessor) apply(event *server.Event) {
 	l.note(event.KV)
 }
 
-// note takes note of a record of a lease as it is in the storage.
-func (l *Lessor) note(record *server.KeyValue) {
-	id, ok := recordID(record.Key)
+// note takes note of a record of a lease as it is in the storage, and
+// returns the number of the lease; a key of something else is not ok.
+func (l *Lessor) note(record *server.KeyValue) (id int64, ok bool) {
+	id, ok = recordID(record.Key)
 	if !ok {
-		return
+		return 0, false
 	}
 	ttl, err := recordTTL(record)
 	if err != nil {
 		logrus.Errorf("Lease %d is not kept: %v", id, err)
-		return
+		return id, true
 	}
 	l.observe(id, ttl, record.ModRevision)
+	return id, true
 }
