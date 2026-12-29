@@ -36,12 +36,16 @@ type DB struct {
 	// FillFunc replaces the default Fill, which inserts a fill row unless the
 	// revision is taken.
 	FillFunc func(ctx context.Context, revision int64) error
+	// FailFunc is asked before CurrentRevision and GetCompactRevision answer;
+	// an error it returns for the name of the method is their answer.
+	FailFunc func(method string) error
 
 	mu      sync.Mutex
 	rows    map[int64]string
 	compact int64
 	fills   []int64
 	queries []int64
+	txs     int
 	current func(int64) int64
 	sqlDB   *sql.DB
 }
@@ -139,6 +143,9 @@ func (d *DB) AnswerCurrentRevision(answer func(highest int64) int64) {
 }
 
 func (d *DB) CurrentRevision(context.Context) (int64, error) {
+	if err := d.fail("CurrentRevision"); err != nil {
+		return 0, err
+	}
 	d.mu.Lock()
 	highest, answer := d.maxLocked(), d.current
 	d.mu.Unlock()
@@ -148,14 +155,35 @@ func (d *DB) CurrentRevision(context.Context) (int64, error) {
 	return highest, nil
 }
 
+// Transactions returns how many transactions were asked for; each attempt to
+// compact asks for one.
+func (d *DB) Transactions() int {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.txs
+}
+
+func (d *DB) fail(method string) error {
+	if d.FailFunc == nil {
+		return nil
+	}
+	return d.FailFunc(method)
+}
+
 // BeginTx fails: compaction is not a part of this table.
 func (d *DB) BeginTx(context.Context, *sql.TxOptions) (server.Transaction, error) {
+	d.mu.Lock()
+	d.txs++
+	d.mu.Unlock()
 	return nil, errors.New("fakedb has no transactions")
 }
 
 func (d *DB) IsTxRetry(error) bool { return false }
 
 func (d *DB) GetCompactRevision(context.Context) (int64, error) {
+	if err := d.fail("GetCompactRevision"); err != nil {
+		return 0, err
+	}
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	return d.compact, nil

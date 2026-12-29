@@ -559,3 +559,42 @@ func TestPollStartsWithTheLog(t *testing.T) {
 		}
 	})
 }
+
+// TestFailedStartLeavesNoCompactor: the compact revision cannot be read at
+// start and the log is compacted on an interval. Start fails with that error
+// and the settled revision is refused at once. A watch opened when the database
+// answers again starts the poll loop, and each interval compacts once: the
+// failed start has left no compaction loop behind.
+func TestFailedStartLeavesNoCompactor(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		errDown := errors.New("database is down")
+		var down atomic.Bool
+		down.Store(true)
+		db := fakedb.New(t)
+		db.PutRange(1, 9)
+		db.FailFunc = func(method string) error {
+			if down.Load() && method == "GetCompactRevision" {
+				return errDown
+			}
+			return nil
+		}
+		s, err := startedLog(t, db, drivers.Config{CompactInterval: checkInterval})
+		if !errors.Is(err, errDown) {
+			t.Fatalf("Start returned %v, want %v", err, errDown)
+		}
+		if _, err := s.SettledRevision(t.Context()); !errors.Is(err, errPollNotRunning) {
+			t.Fatalf("SettledRevision after a failed start returned %v, want %v", err, errPollNotRunning)
+		}
+
+		down.Store(false)
+		s.Watch(t.Context())
+		if rev, err := s.SettledRevision(t.Context()); err != nil || rev != 9 {
+			t.Fatalf("SettledRevision after the watch is %d, %v; want 9", rev, err)
+		}
+		time.Sleep(checkInterval + time.Second)
+		synctest.Wait()
+		if n := db.Transactions(); n != 1 {
+			t.Errorf("%d compactions in one interval, want 1", n)
+		}
+	})
+}
