@@ -143,16 +143,14 @@ func startEtcd(t testing.TB) []string {
 	return []string{etcd.Clients[0].Addr().String()}
 }
 
-// app.Config fills a package variable
-var kineConfigLock sync.Mutex
+// kineDefaults is asked once: app.Config builds the command line application,
+// which writes package variables a running kine reads.
+var kineDefaults = sync.OnceValue(func() endpoint.Config { return app.Config(nil) })
 
 func startKine(t testing.TB, backend string) []string {
 	t.Helper()
 
-	kineConfigLock.Lock()
-	config := app.Config(nil)
-	kineConfigLock.Unlock()
-
+	config := kineDefaults()
 	wg := &sync.WaitGroup{}
 	config.WaitGroup = wg
 	config.Listener = "tcp://127.0.0.1:0"
@@ -204,7 +202,12 @@ type difference struct {
 
 // knownDifferences lists, by test name, what is known to differ from etcd
 // on kine. Keep README.md in step.
-var knownDifferences = map[string]difference{}
+var knownDifferences = map[string]difference{
+	"TestKeyVersionCountsWrites": {
+		reason:  "kine does not keep the version of a key, it is always 0",
+		failure: "version = 0 after write 1",
+	},
+}
 
 // matches reports whether the test failed the way the difference says.
 func (d difference) matches(failures []string) bool {

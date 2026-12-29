@@ -1,27 +1,87 @@
 package conformance
 
-import "testing"
+import (
+	"testing"
+
+	clientv3 "go.etcd.io/etcd/client/v3"
+)
 
 // A key is written and read back: the value is the written one, the create
 // and mod revisions equal the revision of the write. A second write gives a
 // greater mod revision, equal to the revision of that write.
 func TestPutGetSingleKey(t *testing.T) {
-	t.Skip("TODO")
+	conform(t, func(t testing.TB, c *clientv3.Client) {
+		const key = "/conformance/single"
+
+		first := put(t, c, key, "one")
+		kv := get(t, c, key)
+		if string(kv.Value) != "one" {
+			t.Errorf("value = %q, want %q", kv.Value, "one")
+		}
+		if first <= 0 || kv.CreateRevision != first || kv.ModRevision != first {
+			t.Errorf("after the first write: create revision %d, mod revision %d, want both %d, the revision of the write", kv.CreateRevision, kv.ModRevision, first)
+		}
+
+		second := put(t, c, key, "two")
+		kv = get(t, c, key)
+		if string(kv.Value) != "two" {
+			t.Errorf("value = %q, want %q", kv.Value, "two")
+		}
+		if second <= first || kv.ModRevision != second {
+			t.Errorf("after the second write: mod revision %d, want %d, greater than %d", kv.ModRevision, second, first)
+		}
+	})
 }
 
 // A key is written twice: the create revision after the second write is the
 // one of the first write, the mod revision is greater.
 func TestCreateRevisionSurvivesUpdate(t *testing.T) {
-	t.Skip("TODO")
+	conform(t, func(t testing.TB, c *clientv3.Client) {
+		const key = "/conformance/updated"
+
+		created := put(t, c, key, "one")
+		put(t, c, key, "two")
+
+		kv := get(t, c, key)
+		if kv.CreateRevision != created {
+			t.Errorf("create revision = %d after an update, want %d", kv.CreateRevision, created)
+		}
+		if kv.ModRevision <= created {
+			t.Errorf("mod revision = %d after an update, want greater than %d", kv.ModRevision, created)
+		}
+	})
 }
 
 // A key is written, deleted and written again: the create revision of the
 // new key is greater than that of the old one and equals its mod revision.
 func TestCreateRevisionNewAfterRecreate(t *testing.T) {
-	t.Skip("TODO")
+	conform(t, func(t testing.TB, c *clientv3.Client) {
+		const key = "/conformance/recreated"
+
+		put(t, c, key, "one")
+		deleted := remove(t, c, key)
+		recreated := put(t, c, key, "two")
+
+		kv := get(t, c, key)
+		if kv.CreateRevision != recreated || kv.CreateRevision <= deleted {
+			t.Errorf("create revision = %d after a recreate, want %d, greater than %d of the delete", kv.CreateRevision, recreated, deleted)
+		}
+		if kv.ModRevision != kv.CreateRevision {
+			t.Errorf("mod revision = %d, want the create revision %d", kv.ModRevision, kv.CreateRevision)
+		}
+	})
 }
 
 // A key is written three times: its version is 1, 2 and 3.
 func TestKeyVersionCountsWrites(t *testing.T) {
-	t.Skip("TODO")
+	conform(t, func(t testing.TB, c *clientv3.Client) {
+		const key = "/conformance/versioned"
+
+		for want := int64(1); want <= 3; want++ {
+			put(t, c, key, "value")
+			if got := get(t, c, key).Version; got != want {
+				t.Fatalf("version = %d after write %d, want %d", got, want, want)
+			}
+		}
+	})
 }
