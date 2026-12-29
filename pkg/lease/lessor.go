@@ -191,6 +191,8 @@ func (l *Lessor) Revoke(ctx context.Context, id int64) error {
 		if revoked {
 			// not left to the watch: the lease does not count as live any more
 			l.forget(id, revision)
+			// the keys a delete has failed for, or written meanwhile
+			l.deleteKeys(ctx, l.keysOf(id))
 			return nil
 		}
 		if record == nil {
