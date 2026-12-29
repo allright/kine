@@ -1,11 +1,50 @@
 package server_test
 
-import "testing"
+import (
+	"slices"
+	"testing"
+
+	"github.com/k3s-io/kine/pkg/server"
+	"go.etcd.io/etcd/api/v3/etcdserverpb"
+)
+
+// checkMember checks that the list of members holds one member with the number 0
+// and the given addresses.
+func checkMember(t *testing.T, kv *server.KVServerBridge, clientURL string, peerURLs []string) {
+	t.Helper()
+	resp, err := kv.MemberList(t.Context(), &etcdserverpb.MemberListRequest{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(resp.Members) != 1 {
+		t.Fatalf("members = %v, want one", resp.Members)
+	}
+	member := resp.Members[0]
+	if member.ID != 0 || !slices.Equal(member.ClientURLs, []string{clientURL}) || !slices.Equal(member.PeerURLs, peerURLs) {
+		t.Errorf("member = %v, want the number 0, client address %q, peer addresses %q", member, clientURL, peerURLs)
+	}
+}
 
 // The peer addresses of the only member are updated: the list of members
 // returns the new addresses, and the client address stays.
 func TestMemberUpdateIsReturnedByMemberList(t *testing.T) {
-	t.Skip("TODO: peer addresses of the only member")
+	kv := server.New(nil, "http", 0, "")
+	const clientURL = "http://127.0.0.1:2379"
+	checkMember(t, kv, clientURL, []string{clientURL})
+
+	for _, peerURLs := range [][]string{
+		{"https://10.0.0.1:2380"},
+		{"https://10.0.0.2:2380", "https://10.0.0.3:2380"},
+	} {
+		resp, err := kv.MemberUpdate(t.Context(), &etcdserverpb.MemberUpdateRequest{ID: 0, PeerURLs: peerURLs})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if resp.Header == nil || len(resp.Members) != 1 || !slices.Equal(resp.Members[0].PeerURLs, peerURLs) {
+			t.Errorf("answer to the update = %v, want a header and one member at %q", resp, peerURLs)
+		}
+		checkMember(t, kv, clientURL, peerURLs)
+	}
 }
 
 // The peer addresses of a member that does not exist are updated: the answer
