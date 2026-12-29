@@ -112,6 +112,11 @@ func (t *singleKeyTxn) holds(kv *KeyValue) bool {
 // singleKeyTxn runs the transaction. The comparison and the write are one
 // step for the storage: the write names the revision it replaces.
 func (l *LimitedServer) singleKeyTxn(ctx context.Context, t singleKeyTxn) (*etcdserverpb.TxnResponse, error) {
+	if t.revision == 0 && l.waiter == nil {
+		// the answer about a key that is not there has to wait for the order
+		// of revisions, which this backend does not keep
+		return nil, ErrNotSupported
+	}
 	if t.put != nil {
 		if err := l.checkSessionLease(ctx, t.put.Lease); err != nil {
 			return nil, err
@@ -150,10 +155,8 @@ func (l *LimitedServer) createTxn(ctx context.Context, t singleKeyTxn) (*etcdser
 		// queue. It may learn it only when no row below it can still
 		// appear: a rival whose key commits late with a lower revision
 		// would otherwise not be in the read of this answer.
-		if l.waiter != nil {
-			if err := l.waiter.WaitSettled(ctx, rev); err != nil {
-				return nil, err
-			}
+		if err := l.waiter.WaitSettled(ctx, rev); err != nil {
+			return nil, err
 		}
 		return l.txnResponse(ctx, t, true, rev)
 	}
