@@ -325,10 +325,10 @@ func TestLateCommitWithSlowPoll(t *testing.T) {
 // one, on the second kine, waits for it and is about to read the queue. The
 // delete of the key of the holder is held before its commit, and a key
 // written through the second kine takes a higher revision meanwhile. The
-// waiting session then reads the queue, still with the key of the holder in
-// it, and opens its watch from the revision of that read. When the delete
-// is committed, below the revision of the other write, the waiting session
-// has to get the mutex, and not wait for a delete it was never sent.
+// waiting session then reads the queue. When the delete is committed, below
+// the revision of the other write, the waiting session has to get the
+// mutex: a read answered with the key of the holder at the revision of the
+// other write would leave it at a watch that is never sent the delete.
 func TestWaiterSeesLateCommittedUnlock(t *testing.T) {
 	stand := newLockStand(t)
 	ctx := recipeContext(t)
@@ -354,11 +354,12 @@ func TestWaiterSeesLateCommittedUnlock(t *testing.T) {
 	waitHeld(ctx, t, stand.db)
 	put(t, stand.b, "/order/other", "v")
 
+	// the read is answered with the key of the holder still in the queue,
+	// or it waits for the held delete: both have to end with the mutex
 	close(stand.gate.resume)
 	select {
 	case <-stand.gate.answered:
-	case <-ctx.Done():
-		t.Fatalf("the read of the queue was not answered: %v", ctx.Err())
+	case <-time.After(settleTime):
 	}
 	release()
 	if err := <-unlocked; err != nil {
