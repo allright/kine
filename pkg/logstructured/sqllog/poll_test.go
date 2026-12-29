@@ -332,7 +332,46 @@ func TestInitialPassFillsOldGaps(t *testing.T) {
 // revision grows and rows below it disappear. Fill is not called for them and
 // the pass reaches its end.
 func TestCompactedNumbersAreNotGaps(t *testing.T) {
-	t.Skip("TODO: not written yet")
+	for name, tc := range map[string]struct {
+		compactTo int64
+		removed   []int64
+	}{
+		"rows above the compact revision are left": {compactTo: 20, removed: []int64{11, 12, 13, 14, 15}},
+		"the compact revision is the last row":     {compactTo: 30, removed: []int64{11, 12, 13, 14, 15}},
+		"every row of the tail is removed":         {compactTo: 30, removed: revisions(11, 30)},
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				db := fakedb.New(t)
+				db.PutRange(1, 9)
+				db.PutRange(11, 30)
+				// The pass stands on the gap 10 when another server compacts.
+				db.FillFunc = func(context.Context, int64) error {
+					db.CompactTo(tc.compactTo, tc.removed...)
+					return errFill
+				}
+				s, events := startPoll(t, db)
+
+				wantSent(t, sentWithin(t, events, 10*time.Second))
+				if fills := db.Fills(); !slices.Equal(fills, []int64{10}) {
+					t.Errorf("Fill called for %v, want [10]: no call for a compacted revision", fills)
+				}
+				ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+				defer cancel()
+				if rev, err := s.SettledRevision(ctx); err != nil || rev != 30 {
+					t.Errorf("SettledRevision is %d, %v; want 30: the pass has to reach its end", rev, err)
+				}
+			})
+		})
+	}
+}
+
+func revisions(first, last int64) []int64 {
+	var result []int64
+	for rev := first; rev <= last; rev++ {
+		result = append(result, rev)
+	}
+	return result
 }
 
 // TestPollStopsWhenDatabaseRevisionWentBack: the highest revision of the
