@@ -222,5 +222,22 @@ func TestDeleteSingleKey(t *testing.T) {
 // A key that does not exist is deleted: no key is reported as deleted, and
 // there is no error.
 func TestDeleteMissingKey(t *testing.T) {
-	t.Skip("TODO: plain delete of a missing key")
+	conform(t, func(t testing.TB, c *clientv3.Client) {
+		const key = "/conformance/missing"
+
+		checkMissing := func(state string) {
+			t.Helper()
+			resp, err := c.Delete(requestContext(t), key, clientv3.WithPrevKV())
+			if err != nil {
+				t.Fatalf("delete of a key %s: %v", state, err)
+			}
+			if resp.Deleted != 0 || len(resp.PrevKvs) != 0 {
+				t.Errorf("delete of a key %s: deleted %d keys, previous values %v, want none", state, resp.Deleted, resp.PrevKvs)
+			}
+		}
+		checkMissing("never written")
+		put(t, c, key, "one")
+		remove(t, c, key)
+		checkMissing("already deleted")
+	})
 }
