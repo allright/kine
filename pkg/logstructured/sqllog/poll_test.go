@@ -698,3 +698,26 @@ func TestPollEndsWhenStoppedBetweenFullBatches(t *testing.T) {
 		wg.Wait()
 	})
 }
+
+// TestFillErrorWaitsForNextPoll: the poll stands on the missing revision 10
+// with a full batch of rows behind it, and Fill fails at once. The log is read
+// again once per poll interval, not in a tight loop.
+func TestFillErrorWaitsForNextPoll(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		db := fakedb.New(t)
+		db.PutRange(1, 9)
+		db.QueryDelay = 100 * time.Millisecond
+		db.FillFunc = func(context.Context, int64) error { return errFill }
+		_, events := startPoll(t, db)
+		wantSent(t, sentWithin(t, events, 1500*time.Millisecond))
+		before := len(db.Queries())
+
+		db.PutRange(11, 600)
+		wantSent(t, sentWithin(t, events, 10*time.Second))
+		// One query per poll interval of a second, and one more right after
+		// the gap is first seen.
+		if n := len(db.Queries()) - before; n != 11 {
+			t.Errorf("the log was read %d times in 10 poll intervals, want 11", n)
+		}
+	})
+}
