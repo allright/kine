@@ -126,6 +126,27 @@ func (l *Lessor) forget(id, revision int64) {
 	}
 }
 
+// gone drops the lease whose record was deleted at the revision, and
+// remembers the delete until the next reconcile: a record of the lease read
+// before the delete may still be on its way to the lessor.
+func (l *Lessor) gone(id, revision int64) {
+	l.forget(id, revision)
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.ended[id] < revision {
+		l.ended[id] = revision
+	}
+}
+
+// endedSince tells whether the lessor has seen the record of the lease
+// deleted after the revision: a record at the revision is not there any
+// more.
+func (l *Lessor) endedSince(id, revision int64) bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.ended[id] > revision
+}
+
 // runExpiry ends the leases whose time is up, until the context is done.
 func (l *Lessor) runExpiry(ctx context.Context) {
 	for {
@@ -235,7 +256,7 @@ func (l *Lessor) end(ctx context.Context, e expiring) {
 	if ended || record == nil {
 		// no record: the lease was ended, maybe by a delete of this lessor
 		// whose answer was lost
-		l.forget(e.id, revision)
+		l.gone(e.id, revision)
 		// right after the lease: its keys do not outlive it
 		l.deleteKeys(ctx, l.keysOf(e.id))
 		return

@@ -70,6 +70,10 @@ type Lessor struct {
 	broken map[int64]int64
 	// keys are the keys under the leases.
 	keys keyIndex
+	// ended are the leases whose record the lessor has seen deleted, with the
+	// revision of the delete, since the last reconcile: a record read before
+	// the delete and looked at after it is not a lease.
+	ended map[int64]int64
 	// orphaned are the leases ended by another kine that had keys then,
 	// with the time at which the lessor looks at what is left of them.
 	orphaned map[int64]time.Time
@@ -94,6 +98,7 @@ func New(storage server.Backend) *Lessor {
 		granted:  map[int64]struct{}{},
 		broken:   map[int64]int64{},
 		keys:     newKeyIndex(),
+		ended:    map[int64]int64{},
 		orphaned: map[int64]time.Time{},
 		jitter:   rand.N(maxJitter),
 		limit:    maxLeases,
@@ -190,7 +195,7 @@ func (l *Lessor) Revoke(ctx context.Context, id int64) error {
 		}
 		if revoked {
 			// not left to the watch: the lease does not count as live any more
-			l.forget(id, revision)
+			l.gone(id, revision)
 			// the keys a delete has failed for, or written meanwhile
 			l.deleteKeys(ctx, l.keysOf(id))
 			return nil
@@ -217,6 +222,10 @@ func (l *Lessor) Exists(ctx context.Context, id int64) (bool, error) {
 	_, record, err := l.storage.Get(ctx, recordKey(id), 0, false)
 	if err != nil || record == nil {
 		return false, err
+	}
+	if l.endedSince(id, record.ModRevision) {
+		// the lease was ended after the read
+		return false, nil
 	}
 	l.note(record)
 	return true, nil
