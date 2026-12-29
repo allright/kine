@@ -1,6 +1,7 @@
 package server
 
 import (
+	"sync"
 	"time"
 
 	"go.etcd.io/etcd/api/v3/etcdserverpb"
@@ -13,6 +14,9 @@ import (
 type KVServerBridge struct {
 	emulatedETCDVersion string
 	limited             *LimitedServer
+
+	peerURLsMu sync.Mutex
+	peerURLs   []string // peer addresses given by MemberUpdate
 
 	// we want compile errors if new methods are added
 	etcdserverpb.UnsafeLeaseServer
