@@ -579,3 +579,30 @@ func TestRefusedKeyDeleteIsRetried(t *testing.T) {
 		wantKeys(ctx, t, inner, false, "after the grace period", key)
 	})
 }
+
+// The lessor ends a lease of its own, and the delete of one of its keys
+// fails. The key is not left for ever: the lessor looks at what is left of
+// the lease after the grace period, and deletes the key then.
+func TestKeyDeleteFailedAtEndOfLeaseIsRetried(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx := t.Context()
+		storage := &keyDeleteFailsOnce{Backend: newStorage(t)}
+		lessor := New(storage)
+		lessor.jitter = 0
+		go lessor.Run(ctx)
+		synctest.Wait()
+		start := time.Now()
+
+		id := grant(ctx, t, lessor, 10)
+		const first, second = "/locks/a", "/locks/b"
+		putUnder(ctx, t, storage, first, id)
+		putUnder(ctx, t, storage, second, id)
+		sleepUntil(t, start, 10*time.Second+time.Millisecond)
+		wantKeys(ctx, t, storage, false, "right after the end of the lease", recordKey(id), second)
+		wantKeys(ctx, t, storage, true, "right after its delete has failed", first)
+		sleepUntil(t, start, 10*time.Second+minGrace-time.Millisecond)
+		wantKeys(ctx, t, storage, true, "before the grace period is over", first)
+		sleepUntil(t, start, 10*time.Second+minGrace+time.Millisecond)
+		wantKeys(ctx, t, storage, false, "after the grace period", first)
+	})
+}
