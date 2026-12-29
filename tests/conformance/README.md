@@ -30,9 +30,7 @@ A test in this table is still run on kine. It has to fail there with the listed 
 | Test | etcd | kine |
 |------|------|------|
 | `TestKeyVersionCountsWrites` | the version of a key counts its writes since creation: 1, 2, 3 | kine does not keep the version, it is always 0 |
-| `TestK8sEventExpires` | a key under a lease that nobody renews is deleted when the lease ends | kine keeps the lease and does not yet delete its keys: the key stays |
-| `TestK8sLeaseSharedByKeys` | two keys written a second apart under one lease are deleted together, in one revision, when the lease ends | kine keeps the lease and does not yet delete its keys: both keys stay |
-| `TestK8sMasterLeaseRewrite` | a key rewritten under a new lease every 2 seconds stays, and is deleted when the last lease ends | kine keeps the lease and does not yet delete its keys: the key stays after the last lease |
+| `TestK8sLeaseSharedByKeys` | two keys written a second apart under one lease are deleted together, in one revision, when the lease ends | kine deletes the keys of an ended lease one after another, right after the lease: every delete is a revision of its own |
 
 ## Checked on kine only
 
