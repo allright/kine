@@ -7,10 +7,13 @@ import (
 	"math"
 	"sync"
 	"testing"
+	"testing/synctest"
 
 	"github.com/k3s-io/kine/pkg/drivers"
 	"github.com/k3s-io/kine/pkg/drivers/memory"
 	"github.com/k3s-io/kine/pkg/server"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 )
 
 // The tests of this package run on pkg/drivers/memory, time is the virtual
@@ -530,7 +533,26 @@ func TestLegacyIDIsNotRenewedOrRevoked(t *testing.T) {
 	}
 }
 
-// With 10 000 live leases a grant fails with ResourceExhausted.
+// With 10 000 live leases a grant fails with ResourceExhausted. The leases
+// granted by another kine count too.
 func TestGrantRefusedAboveLimit(t *testing.T) {
-	t.Skip("TODO: not written yet")
+	synctest.Test(t, func(t *testing.T) {
+		ctx := t.Context()
+		storage := newStorage(t)
+		granter, lessor := New(storage), New(storage)
+		for range 9_999 {
+			grant(ctx, t, granter, 3600)
+		}
+		go lessor.Run(ctx)
+		synctest.Wait()
+		grant(ctx, t, lessor, 3600)
+
+		id, err := lessor.Grant(ctx, 3600)
+		if status.Code(err) != codes.ResourceExhausted || id != 0 {
+			t.Errorf("grant with 10000 live leases: lease %d, error %v, want no lease and the code ResourceExhausted", id, err)
+		}
+		if _, records, err := storage.Count(ctx, recordPrefix, recordEnd, 0); err != nil || records != 10_000 {
+			t.Errorf("%d records of leases in the storage, error %v, want 10000", records, err)
+		}
+	})
 }
