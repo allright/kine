@@ -1,0 +1,41 @@
+// Package lease keeps the leases of the etcd API as records in the storage
+// of kine, so that every kine on one database sees the same leases.
+package lease
+
+import (
+	"context"
+	"errors"
+
+	"github.com/k3s-io/kine/pkg/server"
+)
+
+// explicit interface check
+var _ server.Lessor = (*Lessor)(nil)
+
+// Lessor grants, renews and revokes leases.
+type Lessor struct {
+	storage server.Backend
+	newID   func() int64
+}
+
+// New returns a Lessor that keeps its leases in the storage.
+func New(storage server.Backend) *Lessor {
+	return &Lessor{storage: storage, newID: randomID}
+}
+
+func (l *Lessor) Grant(ctx context.Context, ttl int64) (int64, error) {
+	id := l.newID()
+	// the record is under no lease: the key expiry would delete it otherwise
+	if _, err := l.storage.Create(ctx, recordKey(id), recordValue(ttl), 0); err != nil {
+		return 0, err
+	}
+	return id, nil
+}
+
+func (l *Lessor) Renew(ctx context.Context, id int64) (int64, error) {
+	return 0, errors.New("lease keep alive is not supported")
+}
+
+func (l *Lessor) Revoke(ctx context.Context, id int64) error {
+	return errors.New("lease revoke is not supported")
+}
