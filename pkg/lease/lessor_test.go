@@ -210,6 +210,35 @@ func TestRenewMissingLeaseReturnsZero(t *testing.T) {
 	}
 }
 
+// The renewal of a lease is answered with its time to live and writes its
+// record anew: the same value under no lease at a later revision, which is
+// how every kine sees the renewal.
+func TestRenewRewritesRecord(t *testing.T) {
+	ctx := t.Context()
+	storage := newStorage(t)
+	lessor := New(storage)
+	id, err := lessor.Grant(ctx, 60)
+	if err != nil {
+		t.Fatalf("grant: %v", err)
+	}
+	granted := stored(ctx, t, storage, id)
+
+	ttl, err := lessor.Renew(ctx, id)
+	if err != nil || ttl != 60 {
+		t.Fatalf("renew: time to live %d, error %v, want 60 and no error", ttl, err)
+	}
+	renewed := stored(ctx, t, storage, id)
+	if renewed == nil {
+		t.Fatal("no record of the lease after its renewal")
+	}
+	if renewed.ModRevision <= granted.ModRevision || renewed.CreateRevision != granted.CreateRevision {
+		t.Errorf("record is at the revision %d, created at %d, want a revision after %d and created at %d", renewed.ModRevision, renewed.CreateRevision, granted.ModRevision, granted.CreateRevision)
+	}
+	if string(renewed.Value) != "60" || renewed.Lease != 0 {
+		t.Errorf("record has the value %q under the lease %d, want %q under no lease", renewed.Value, renewed.Lease, "60")
+	}
+}
+
 // The storage answers with an error: Renew returns an error and never a
 // time to live.
 func TestRenewDuringOutageReturnsError(t *testing.T) {
