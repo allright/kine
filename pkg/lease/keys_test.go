@@ -248,3 +248,44 @@ func TestOrphansRemovedAtStart(t *testing.T) {
 		}
 	})
 }
+
+// grantedBetweenReads is a storage where a lease is granted and a key is
+// written under it after the first of the two reads of a starting lessor
+// was answered and before the second one is.
+type grantedBetweenReads struct {
+	server.Backend
+	t     *testing.T
+	key   string
+	reads int
+}
+
+func (s *grantedBetweenReads) List(ctx context.Context, key, end string, limit, revision int64, keysOnly bool) (int64, []*server.KeyValue, error) {
+	// a read begins with a list at no revision
+	if revision == 0 {
+		s.reads++
+		if s.reads == 2 {
+			putUnder(ctx, s.t, s.Backend, s.key, grant(ctx, s.t, New(s.Backend), 10))
+		}
+	}
+	return s.Backend.List(ctx, key, end, limit, revision, keysOnly)
+}
+
+// A lease is granted and a key is written under it between the two reads of
+// a starting lessor, of the keys and of the leases: the key stays, the
+// lessor has not taken it for a key of no lease.
+func TestStartOrphanScanRacesWithGrant(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx := t.Context()
+		inner := newStorage(t)
+		const key = "/locks/fresh"
+		storage := &grantedBetweenReads{Backend: inner, t: t, key: key}
+		go New(storage).Run(ctx)
+		synctest.Wait()
+		if storage.reads < 2 {
+			t.Fatalf("the lessor has started with %d reads, want the keys and the leases", storage.reads)
+		}
+		if keyStored(ctx, t, inner, key) == nil {
+			t.Error("key written under a lease granted during the start of the lessor is gone")
+		}
+	})
+}
