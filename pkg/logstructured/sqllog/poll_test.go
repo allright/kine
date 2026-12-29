@@ -416,10 +416,10 @@ func TestPollStopsWhenDatabaseRevisionWentBack(t *testing.T) {
 
 				// The poll has read the log up to revision 20 when the database is
 				// restored from a copy that ends at revision 15. The checks are made
-				// every 5 seconds: the next one is 5 seconds from here.
-				sentWithin(t, events, 10*time.Second)
+				// every 5 seconds from the start: the next one is 4 seconds from here.
+				sentWithin(t, events, 11*time.Second)
 				db.Remove(16, 17, 18, 19, 20)
-				sentWithin(t, events, 5500*time.Millisecond)
+				sentWithin(t, events, 4500*time.Millisecond)
 				if n := stops.Load(); n != 0 {
 					t.Fatalf("kine stopped %d times after one check, want none before the second", n)
 				}
@@ -470,15 +470,15 @@ func TestNoStopWhenPollAdvancesDuringCheck(t *testing.T) {
 					for range events {
 					}
 				}()
-				time.Sleep(10 * time.Second)
+				time.Sleep(11 * time.Second)
 
 				checks := 0
 				db.AnswerCurrentRevision(func(highest int64) int64 {
 					checks++
 					return tc.answer(db, checks, highest)
 				})
-				// Four checks, 5 seconds apart.
-				time.Sleep(22 * time.Second)
+				// Four checks, 5 seconds apart, the first 4 seconds from here.
+				time.Sleep(20 * time.Second)
 				synctest.Wait()
 				if checks != tc.checks {
 					t.Fatalf("the database was asked for its revision %d times, want %d", checks, tc.checks)
