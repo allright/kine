@@ -756,8 +756,13 @@ func (s *SQLLog) poll(result chan server.EventBatch, pollStart, passEnd int64) {
 					case s.notify <- next:
 					default:
 					}
-				} else if trace {
-					logrus.Tracef("FILL FAILED, revision=%d, err=%v", next, err)
+				} else {
+					// Nothing has changed: read the log again at the next poll
+					// and not at once, as after a full batch.
+					waitForMore = true
+					if trace {
+						logrus.Tracef("FILL FAILED, revision=%d, err=%v", next, err)
+					}
 				}
 				break
 			}
