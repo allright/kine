@@ -178,7 +178,10 @@ func (s *SQLLog) databaseWentBack() bool {
 	if err != nil || current >= settled {
 		return false
 	}
-	return true
+	// With nothing kept back from compaction the last rows of the log may be
+	// compacted away; a rolled back database has its old compact revision too.
+	compact, err := s.d.GetCompactRevision(s.ctx)
+	return err == nil && compact < settled
 }
 
 func (s *SQLLog) compactIter(compactRev, targetCompactRev int64) (int64, int64) {
