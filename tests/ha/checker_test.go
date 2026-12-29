@@ -37,8 +37,19 @@ func holdsOf(events []event) []hold {
 	return holds
 }
 
+// until says for a message when the hold ended.
+func (h hold) until(start time.Time) string {
+	if !h.ended {
+		return "and has not given it up"
+	}
+	return fmt.Sprintf("to +%s", h.to.Sub(start))
+}
+
 // check returns what is wrong in the journal; nothing when the lock never
-// had more than one holder.
+// had more than one holder. Two things are wrong: a hold that begins before
+// an earlier one has ended, and a holder whose revision of the lock is not
+// above the revision of the holder before it, since the revision is what a
+// holder shows to others as its place in the line.
 func check(events []event) []string {
 	holds := holdsOf(events)
 	if len(holds) == 0 {
@@ -48,10 +59,14 @@ func check(events []event) []string {
 	var wrong []string
 	// last is the hold that ends the latest of those that began earlier
 	last := holds[0]
-	for _, h := range holds[1:] {
+	for i, h := range holds[1:] {
 		if !last.ended || h.from.Before(last.to) {
-			wrong = append(wrong, fmt.Sprintf("%s held the lock from +%s while %s held it from +%s to +%s",
-				h.who, h.from.Sub(start), last.who, last.from.Sub(start), last.to.Sub(start)))
+			wrong = append(wrong, fmt.Sprintf("%s held the lock from +%s while %s held it from +%s %s",
+				h.who, h.from.Sub(start), last.who, last.from.Sub(start), last.until(start)))
+		}
+		if before := holds[i]; h.rev <= before.rev {
+			wrong = append(wrong, fmt.Sprintf("%s took the lock at +%s with the revision %d, not above the revision %d of %s before it",
+				h.who, h.from.Sub(start), h.rev, before.rev, before.who))
 		}
 		if last.ended && (!h.ended || h.to.After(last.to)) {
 			last = h
