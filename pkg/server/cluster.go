@@ -7,6 +7,7 @@ import (
 
 	"go.etcd.io/etcd/api/v3/etcdserverpb"
 	"go.etcd.io/etcd/api/v3/v3rpc/rpctypes"
+	"go.etcd.io/etcd/client/pkg/v3/types"
 	"google.golang.org/grpc/metadata"
 )
 
@@ -27,6 +28,9 @@ func (s *KVServerBridge) MemberUpdate(ctx context.Context, r *etcdserverpb.Membe
 	// the only member has the number 0, the one in the response headers
 	if r.ID != 0 {
 		return nil, rpctypes.ErrGRPCMemberNotFound
+	}
+	if _, err := types.NewURLs(r.PeerURLs); err != nil {
+		return nil, rpctypes.ErrGRPCMemberBadURLs
 	}
 
 	s.peerURLsMu.Lock()
