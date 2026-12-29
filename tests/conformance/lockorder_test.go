@@ -128,11 +128,11 @@ func (l *slowLink) pass(to, from net.Conn, answers bool) {
 	}
 }
 
-// rangeGate stops the first read of the queue of a mutex that a client
-// sends, the one a waiting session makes before it opens its watch, until
-// it is let through.
+// rangeGate, once armed, stops the next read of the queue of a mutex that a
+// client sends, the one a waiting session makes before it opens its watch,
+// until it is let through.
 type rangeGate struct {
-	taken    atomic.Bool
+	armed    atomic.Bool
 	stopped  chan struct{}
 	resume   chan struct{}
 	answered chan struct{}
@@ -144,7 +144,7 @@ func newRangeGate() *rangeGate {
 
 func (g *rangeGate) intercept(ctx context.Context, method string, req, reply any, cc *grpc.ClientConn, invoker grpc.UnaryInvoker, opts ...grpc.CallOption) error {
 	queue, ok := req.(*etcdserverpb.RangeRequest)
-	if !ok || queue.MaxCreateRevision == 0 || g.taken.Swap(true) {
+	if !ok || queue.MaxCreateRevision == 0 || !g.armed.Swap(false) {
 		return invoker(ctx, method, req, reply, cc, opts...)
 	}
 	close(g.stopped)
