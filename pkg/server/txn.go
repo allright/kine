@@ -146,6 +146,15 @@ func (l *LimitedServer) checkSessionLease(ctx context.Context, lease int64) erro
 func (l *LimitedServer) createTxn(ctx context.Context, t singleKeyTxn) (*etcdserverpb.TxnResponse, error) {
 	rev, err := l.backend.Create(ctx, t.key, t.put.Value, t.put.Lease)
 	if err == nil {
+		// The client takes the revision of the answer for its place in the
+		// queue. It may learn it only when no row below it can still
+		// appear: a rival whose key commits late with a lower revision
+		// would otherwise not be in the read of this answer.
+		if l.waiter != nil {
+			if err := l.waiter.WaitSettled(ctx, rev); err != nil {
+				return nil, err
+			}
+		}
 		return l.txnResponse(ctx, t, true, rev)
 	}
 	if err != ErrKeyExists {
