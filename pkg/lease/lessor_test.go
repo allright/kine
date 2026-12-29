@@ -39,6 +39,15 @@ func stored(ctx context.Context, t *testing.T, storage server.Backend, id int64)
 	return kv
 }
 
+// The largest lease number is the largest value of the 32 bit lease column
+// of the SQL storage, where the number is written next to every key of the
+// lease.
+func TestLargestIDFitsLeaseColumn(t *testing.T) {
+	if largest := int64(server.FirstLeaseID + idCount - 1); largest != math.MaxInt32 {
+		t.Errorf("largest lease number is %d, want %d", largest, math.MaxInt32)
+	}
+}
+
 // A granted lease has a number from 1<<30 that fits the 32 bit lease column,
 // and a record /kine/leases/<number> with the time to live as its value. The
 // record itself is under no lease: the key expiry of an older kine would
