@@ -44,6 +44,15 @@ func isDelete(txn *etcdserverpb.TxnRequest) (int64, []string, bool, bool, bool) 
 	return 0, nil, false, false, false
 }
 
+// DeleteRange deletes a single key without any condition.
+func (l *LimitedServer) DeleteRange(ctx context.Context, r *etcdserverpb.DeleteRangeRequest) (*etcdserverpb.DeleteRangeResponse, error) {
+	resp, err := l.deleteSingle(ctx, string(r.Key), 0, false, false)
+	if err != nil {
+		return nil, err
+	}
+	return resp.Responses[0].GetResponseDeleteRange(), nil
+}
+
 func (l *LimitedServer) delete(ctx context.Context, keys []string, revision int64, prevKV, getOnFailure bool) (*etcdserverpb.TxnResponse, error) {
 	if logrus.IsLevelEnabled(logrus.TraceLevel) {
 		logrus.Tracef("DELETE keys=%s, revision=%d, prevKV=%v, getOnFailure=%v", keys, revision, prevKV, getOnFailure)

@@ -139,7 +139,15 @@ func (k *KVServerBridge) Put(ctx context.Context, r *etcdserverpb.PutRequest) (*
 }
 
 func (k *KVServerBridge) DeleteRange(ctx context.Context, r *etcdserverpb.DeleteRangeRequest) (*etcdserverpb.DeleteRangeResponse, error) {
-	return nil, unsupported("delete")
+	if len(r.RangeEnd) != 0 {
+		return nil, unsupported("delete")
+	}
+
+	res, err := k.limited.DeleteRange(ctx, r)
+	if err != nil && !errors.Is(err, context.Canceled) {
+		logrus.Errorf("error in delete %s: %v", r.Key, err)
+	}
+	return res, err
 }
 
 func (k *KVServerBridge) Txn(ctx context.Context, r *etcdserverpb.TxnRequest) (*etcdserverpb.TxnResponse, error) {
