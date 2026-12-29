@@ -277,6 +277,9 @@ func lateCommit(t *testing.T, when string, held, delay time.Duration) {
 	waitCount(ctx, t, stand.db, "the key of the second session", "SELECT count(*) FROM kine WHERE name = $1", secondKey)
 	time.Sleep(held)
 	release()
+	// the slow answers have done their part: the poll has looked at the
+	// missing revision more than once while the insert was held
+	stand.link.delay.Store(0)
 
 	holder := next("no session got the mutex after the held insert went on")
 	select {
