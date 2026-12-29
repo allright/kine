@@ -433,6 +433,70 @@ func TestRevokeDeletesRecord(t *testing.T) {
 	}
 }
 
+// The SQL storage deletes a key at the revision it has read it at: a renewal
+// in between makes the delete report the key as still there. The revoke
+// tries again, and after 5 tries fails with an error that is not
+// ErrLeaseNotFound: the lease is there.
+func TestRevokeOvertakenByRenewal(t *testing.T) {
+	for _, tc := range []struct {
+		overtaken int
+		want      error
+		left      bool
+	}{
+		{overtaken: 1},
+		{overtaken: 4},
+		{overtaken: 5, want: errRevokeOvertaken, left: true},
+	} {
+		t.Run(fmt.Sprintf("overtaken %d times", tc.overtaken), func(t *testing.T) {
+			ctx := t.Context()
+			storage := newStorage(t)
+			id, err := New(storage).Grant(ctx, 60)
+			if err != nil {
+				t.Fatalf("grant: %v", err)
+			}
+
+			err = New(&renewedBeforeDelete{Backend: storage, races: tc.overtaken}).Revoke(ctx, id)
+			if !errors.Is(err, tc.want) {
+				t.Errorf("revoke: error %v, want %v", err, tc.want)
+			}
+			if left := stored(ctx, t, storage, id) != nil; left != tc.left {
+				t.Errorf("record left after the revoke: %v, want %v", left, tc.left)
+			}
+		})
+	}
+}
+
+// renewedBeforeDelete answers the first races deletes the way the SQL
+// storage does when the key was written after the delete has read it: the
+// key as it is now, not deleted.
+type renewedBeforeDelete struct {
+	server.Backend
+	races int
+}
+
+func (s *renewedBeforeDelete) Delete(ctx context.Context, key string, revision int64) (int64, *server.KeyValue, bool, error) {
+	if s.races == 0 {
+		return s.Backend.Delete(ctx, key, revision)
+	}
+	s.races--
+	_, kv, err := s.Backend.Get(ctx, key, 0, false)
+	if err != nil {
+		return 0, nil, false, err
+	}
+	rev, kv, _, err := s.Backend.Update(ctx, key, kv.Value, kv.ModRevision, 0)
+	return rev, kv, false, err
+}
+
+// The storage answers with an error: Revoke returns it, and not
+// ErrLeaseNotFound.
+func TestRevokeDuringOutageReturnsError(t *testing.T) {
+	down := errors.New("storage is down")
+	err := New(&failingStorage{Backend: newStorage(t), err: down}).Revoke(t.Context(), server.FirstLeaseID+5)
+	if !errors.Is(err, down) {
+		t.Errorf("revoke: error %v, want %v", err, down)
+	}
+}
+
 // The lease number 60, below 1<<30: Renew answers with a time to live of 0,
 // Revoke with ErrLeaseNotFound, and the storage gets no request.
 func TestLegacyIDIsNotRenewedOrRevoked(t *testing.T) {
