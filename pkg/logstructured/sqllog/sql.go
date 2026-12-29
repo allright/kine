@@ -679,9 +679,10 @@ func (s *SQLLog) poll(result chan server.EventBatch, pollStart, passEnd int64) {
 				}
 			case <-wait.C:
 			}
-		} else if s.ctx.Err() != nil {
-			// Without the wait above nothing else looks at the context: the
-			// queries of a stopped log fail and the loop would go round.
+		}
+		// The wait above is skipped after a full batch, and may end by a notice
+		// or a tick although the log is stopped: no query is made then.
+		if s.ctx.Err() != nil {
 			return
 		}
 
@@ -690,6 +691,8 @@ func (s *SQLLog) poll(result chan server.EventBatch, pollStart, passEnd int64) {
 			stmt, err = s.d.PrepareAfter(s.ctx, s.pollBatchSize)
 			if err != nil {
 				logrus.Errorf("Failed to prepare to list latest changes: %v", err)
+				// A database that fails is asked again at the next poll, not at once.
+				waitForMore = true
 			}
 			continue
 		}
@@ -703,6 +706,7 @@ func (s *SQLLog) poll(result chan server.EventBatch, pollStart, passEnd int64) {
 				stmt.Close()
 				stmt = nil
 			}
+			waitForMore = true
 			continue
 		}
 
@@ -710,6 +714,7 @@ func (s *SQLLog) poll(result chan server.EventBatch, pollStart, passEnd int64) {
 		waitForMore = int64(len(batch.Events)) < s.pollBatchSize
 		if err != nil {
 			logrus.Errorf("Failed to convert rows to events: %v", err)
+			waitForMore = true
 			continue
 		}
 
