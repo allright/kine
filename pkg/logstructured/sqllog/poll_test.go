@@ -24,13 +24,13 @@ var errFill = errors.New("fill failed")
 
 // startPoll starts the poll loop of a log over db and returns the channel it
 // sends its batches to. The loop is stopped and awaited when the test ends.
-func startPoll(t *testing.T, db *fakedb.DB) (*SQLLog, chan server.EventBatch) {
+func startPoll(t *testing.T, db server.Dialect) (*SQLLog, chan server.EventBatch) {
 	t.Helper()
 	return startPollWith(t, db, drivers.Config{})
 }
 
 // startPollWith is startPoll with the compaction settings of cfg.
-func startPollWith(t *testing.T, db *fakedb.DB, cfg drivers.Config) (*SQLLog, chan server.EventBatch) {
+func startPollWith(t *testing.T, db server.Dialect, cfg drivers.Config) (*SQLLog, chan server.EventBatch) {
 	t.Helper()
 	ctx, cancel := context.WithCancel(t.Context())
 	wg := &sync.WaitGroup{}
@@ -800,6 +800,51 @@ func TestCurrentRevisionDuringInitialPass(t *testing.T) {
 
 		if rev, err := s.CurrentRevision(t.Context(), true); err != nil || rev != 40 {
 			t.Errorf("the current revision is %d, %v; want 40", rev, err)
+		}
+	})
+}
+
+// failingQueries lets the given number of queries of the log through and
+// fails the rest, each after a tenth of a second.
+type failingQueries struct {
+	*fakedb.DB
+	armed  atomic.Bool
+	good   atomic.Int32
+	failed atomic.Int32
+}
+
+func (d *failingQueries) QueryAfter(ctx context.Context, stmt *query.Stmt, rev int64) (*sql.Rows, error) {
+	if !d.armed.Load() || d.good.Add(-1) >= 0 {
+		return d.DB.QueryAfter(ctx, stmt, rev)
+	}
+	d.failed.Add(1)
+	select {
+	case <-time.After(100 * time.Millisecond):
+	case <-ctx.Done():
+	}
+	return nil, errors.New("database is down")
+}
+
+// TestQueryErrorWaitsForNextPoll: the database goes down right after the poll
+// has read a full batch. The poll loop asks again at the pace of its interval,
+// not in a tight loop.
+func TestQueryErrorWaitsForNextPoll(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		db := &failingQueries{DB: fakedb.New(t)}
+		db.PutRange(1, 9)
+		db.FillFunc = func(context.Context, int64) error { return errFill }
+		_, events := startPoll(t, db)
+		wantSent(t, sentWithin(t, events, 1500*time.Millisecond))
+
+		// One more query reads the full batch behind the gap at revision 10.
+		db.PutRange(11, 600)
+		db.good.Store(1)
+		db.armed.Store(true)
+		wantSent(t, sentWithin(t, events, 10*time.Second))
+		// At most one query in a poll interval of a second, and the retry
+		// right after the gap is first seen.
+		if n := db.failed.Load(); n > 11 {
+			t.Errorf("the log was queried %d times in 10 poll intervals of a database that is down, want 11 at most", n)
 		}
 	})
 }
