@@ -425,5 +425,47 @@ func TestPollStopsWhenDatabaseRevisionWentBack(t *testing.T) {
 // of its own revision and the answer of the database; one check says the database
 // is behind, the next does not. kine does not stop.
 func TestNoStopWhenPollAdvancesDuringCheck(t *testing.T) {
-	t.Skip("TODO: not written yet")
+	for name, answer := range map[string]func(db *fakedb.DB, check int, highest int64) int64{
+		"the poll moves on while the database answers": func(db *fakedb.DB, _ int, highest int64) int64 {
+			db.Put(highest + 1)
+			time.Sleep(3 * time.Second)
+			return highest
+		},
+		"one lagging answer between two good ones": func(_ *fakedb.DB, check int, highest int64) int64 {
+			if check%2 == 1 {
+				return highest - 5
+			}
+			return highest
+		},
+		"the last rows were compacted": func(db *fakedb.DB, _ int, highest int64) int64 {
+			if highest == 20 {
+				db.CompactTo(20, 16, 17, 18, 19, 20)
+				return 15
+			}
+			return highest
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				stops := countStops(t)
+				db := fakedb.New(t)
+				db.PutRange(1, 20)
+				_, events := startPollWith(t, db, drivers.Config{CompactInterval: checkInterval})
+				sentWithin(t, events, 10*time.Second)
+
+				checks := 0
+				db.AnswerCurrentRevision(func(highest int64) int64 {
+					checks++
+					return answer(db, checks, highest)
+				})
+				sentWithin(t, events, 4*checkInterval)
+				if checks != 4 {
+					t.Fatalf("the database was asked for its revision %d times, want 4", checks)
+				}
+				if n := stops.Load(); n != 0 {
+					t.Errorf("kine stopped %d times, want none: the database did not go back", n)
+				}
+			})
+		})
+	}
 }
