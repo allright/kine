@@ -4,6 +4,7 @@ import (
 	"testing"
 
 	"go.etcd.io/etcd/api/v3/etcdserverpb"
+	"google.golang.org/protobuf/proto"
 )
 
 func cmpOf(target etcdserverpb.Compare_CompareTarget, key string, revision int64) *etcdserverpb.Compare {
@@ -138,4 +139,75 @@ func TestParseSingleKeyTxn(t *testing.T) {
 			}
 		})
 	}
+}
+
+// isRead tells whether the operation is a read and nothing else.
+func isRead(op *etcdserverpb.RequestOp) bool {
+	_, ok := op.GetRequest().(*etcdserverpb.RequestOp_RequestRange)
+	return ok && op.GetRequestRange() != nil
+}
+
+// A transaction that comes from a client, whatever its bytes, does not make
+// the parser fail, and one that is taken is of a single key: one comparison
+// for equality of the create or the mod revision of a key that is not
+// empty, where it holds at most one write, of that key, and otherwise reads
+// alone; a key that is not there is created.
+func FuzzParseSingleKeyTxn(f *testing.F) {
+	const key = "/lock/1f"
+	for _, txn := range []*etcdserverpb.TxnRequest{
+		txnOf(created(key, 0), ops(putOf(key), oldestOf("/lock/")), ops(getOf(key), oldestOf("/lock/"))),
+		txnOf(created(key, 0), ops(putOf(key)), ops(getOf(key))),
+		txnOf(created(key, 7), ops(putOf(key)), nil),
+		txnOf(created(key, 7), ops(deleteOf(key)), nil),
+		txnOf(cmpOf(etcdserverpb.Compare_MOD, key, 7), ops(putOf(key)), ops(getOf(key))),
+		txnOf(cmpOf(etcdserverpb.Compare_VERSION, key, 0), ops(putOf(key)), ops(getOf(key))),
+		txnOf(created(key, 0), ops(putOf("/lock/2a")), ops(putOf(key))),
+		{Success: ops(getOf(key), deleteOf(key))},
+	} {
+		seed, err := proto.Marshal(txn)
+		if err != nil {
+			f.Fatal(err)
+		}
+		f.Add(seed)
+	}
+	f.Fuzz(func(t *testing.T, data []byte) {
+		txn := &etcdserverpb.TxnRequest{}
+		if err := proto.Unmarshal(data, txn); err != nil {
+			return
+		}
+		got, ok := parseSingleKeyTxn(txn)
+		if !ok {
+			return
+		}
+		if len(txn.Compare) != 1 {
+			t.Fatalf("taken with %d comparisons", len(txn.Compare))
+		}
+		c := txn.Compare[0]
+		if c.Result != etcdserverpb.Compare_EQUAL || len(c.Key) == 0 || len(c.RangeEnd) != 0 ||
+			(c.Target != etcdserverpb.Compare_CREATE && c.Target != etcdserverpb.Compare_MOD) {
+			t.Fatalf("taken with the comparison %v", c)
+		}
+		if got.key != string(c.Key) || got.revision < 0 || (got.revision == 0 && got.put == nil) {
+			t.Fatalf("taken as %+v of the comparison %v", got, c)
+		}
+		writes := 0
+		for _, op := range txn.Success {
+			if isRead(op) {
+				continue
+			}
+			writes++
+			put, del := op.GetRequestPut(), op.GetRequestDeleteRange()
+			if (put == nil) == (del == nil) || string(put.GetKey())+string(del.GetKey()) != got.key || len(del.GetRangeEnd()) != 0 {
+				t.Fatalf("taken with the operation %v for the key %q", op, got.key)
+			}
+		}
+		if writes > 1 {
+			t.Fatalf("taken with %d writes", writes)
+		}
+		for _, op := range txn.Failure {
+			if !isRead(op) {
+				t.Fatalf("taken with the operation %v where the comparison fails", op)
+			}
+		}
+	})
 }
