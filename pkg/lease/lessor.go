@@ -100,6 +100,9 @@ type Lessor struct {
 	// doomed are the keys of the leases this lessor has ended, with the
 	// revision each was under its lease at: the sweep deletes them.
 	doomed map[string]int64
+	// unconfirmed are the leases that have keys and are not in the memory
+	// of the lessor: the sweep asks the storage about each.
+	unconfirmed map[int64]struct{}
 	// sweep tells the sweep that it has work.
 	sweep chan struct{}
 	// orphaned are the leases ended by another kine that had keys then,
@@ -120,19 +123,20 @@ type Lessor struct {
 // lease until Run is called.
 func New(storage server.Backend) *Lessor {
 	return &Lessor{
-		storage:  storage,
-		newID:    randomID,
-		leases:   map[int64]*lease{},
-		granted:  map[int64]struct{}{},
-		broken:   map[int64]int64{},
-		keys:     newKeyIndex(),
-		ended:    map[int64]int64{},
-		doomed:   map[string]int64{},
-		sweep:    make(chan struct{}, 1),
-		orphaned: map[int64]time.Time{},
-		jitter:   rand.N(maxJitter),
-		limit:    maxLeases,
-		wake:     make(chan struct{}, 1),
+		storage:     storage,
+		newID:       randomID,
+		leases:      map[int64]*lease{},
+		granted:     map[int64]struct{}{},
+		broken:      map[int64]int64{},
+		keys:        newKeyIndex(),
+		ended:       map[int64]int64{},
+		doomed:      map[string]int64{},
+		unconfirmed: map[int64]struct{}{},
+		sweep:       make(chan struct{}, 1),
+		orphaned:    map[int64]time.Time{},
+		jitter:      rand.N(maxJitter),
+		limit:       maxLeases,
+		wake:        make(chan struct{}, 1),
 	}
 }
 

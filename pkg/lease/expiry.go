@@ -165,7 +165,7 @@ func (l *Lessor) runExpiry(ctx context.Context) {
 		expired, wait, queued := l.takeDue()
 		for _, e := range expired {
 			if e.orphaned {
-				l.confirmOrphans(ctx, e.id)
+				l.confirmLater(e.id)
 				continue
 			}
 			l.end(ctx, e)

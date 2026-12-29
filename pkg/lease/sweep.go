@@ -3,9 +3,11 @@ package lease
 import (
 	"context"
 	"maps"
+	"slices"
 )
 
-// runSweep deletes the keys of the ended leases, until the context is done.
+// runSweep deletes the keys of the ended leases, and asks the storage about
+// the leases of keys the lessor does not know, until the context is done.
 func (l *Lessor) runSweep(ctx context.Context) {
 	for {
 		select {
@@ -13,7 +15,11 @@ func (l *Lessor) runSweep(ctx context.Context) {
 			return
 		case <-l.sweep:
 		}
-		l.deleteKeys(ctx, l.takeDoomed())
+		doomed, unconfirmed := l.takeSweep()
+		l.deleteKeys(ctx, doomed)
+		for _, id := range unconfirmed {
+			l.confirmOrphans(ctx, id)
+		}
 	}
 }
 
@@ -37,11 +43,28 @@ func (l *Lessor) wakeSweep() {
 	}
 }
 
-// takeDoomed takes the keys that wait for the sweep.
-func (l *Lessor) takeDoomed() map[string]int64 {
+// confirmLater leaves a lease that has keys and is not in the memory of the
+// lessor to the sweep: it asks the storage whether the lease is there.
+func (l *Lessor) confirmLater(ids ...int64) {
+	if len(ids) == 0 {
+		return
+	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	doomed := l.doomed
+	for _, id := range ids {
+		l.unconfirmed[id] = struct{}{}
+	}
+	l.wakeSweep()
+}
+
+// takeSweep takes what waits for the sweep: the keys to delete, and the
+// leases to ask the storage about, in the order of their numbers.
+func (l *Lessor) takeSweep() (doomed map[string]int64, unconfirmed []int64) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	doomed = l.doomed
 	l.doomed = map[string]int64{}
-	return doomed
+	unconfirmed = slices.Sorted(maps.Keys(l.unconfirmed))
+	clear(l.unconfirmed)
+	return doomed, unconfirmed
 }

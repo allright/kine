@@ -56,7 +56,7 @@ func (l *Lessor) follow(ctx context.Context) error {
 		return err
 	}
 	revision = min(revision, keysRevision)
-	l.confirmAllOrphans(ctx)
+	l.confirmAllOrphans()
 	// the lists have every key and lease written up to the revision
 	l.advance(revision)
 
@@ -76,7 +76,7 @@ func (l *Lessor) follow(ctx context.Context) error {
 			if _, err := l.readAll(ctx); err != nil {
 				return err
 			}
-			l.confirmAllOrphans(ctx)
+			l.confirmAllOrphans()
 		case err := <-watch.Errorc:
 			return err
 		case batch, ok := <-watch.Eventc:
@@ -84,7 +84,7 @@ func (l *Lessor) follow(ctx context.Context) error {
 				return errWatchClosed
 			}
 			for _, event := range batch.Events {
-				l.apply(ctx, event)
+				l.apply(event)
 			}
 			l.advance(lastRevision(batch))
 		}
@@ -201,13 +201,13 @@ func (l *Lessor) listPage(ctx context.Context, from string, revision int64) (int
 
 // apply takes note of an event of the storage: of the record of a lease,
 // or of a key that may be under a lease.
-func (l *Lessor) apply(ctx context.Context, event *server.Event) {
+func (l *Lessor) apply(event *server.Event) {
 	if event.KV == nil {
 		return
 	}
 	id, ok := recordID(event.KV.Key)
 	if !ok {
-		l.track(ctx, event)
+		l.track(event)
 		return
 	}
 	if event.Delete {

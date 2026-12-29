@@ -136,7 +136,7 @@ func underLease(page []*server.KeyValue) []*server.KeyValue {
 // track takes note of an event of a key that is not the record of a lease.
 // A key written under a lease the lessor does not know is not deleted for
 // that: the lessor may have missed the lease, so it asks the storage.
-func (l *Lessor) track(ctx context.Context, event *server.Event) {
+func (l *Lessor) track(event *server.Event) {
 	kv := event.KV
 	if event.Delete {
 		l.release(kv.Key, kv.ModRevision)
@@ -147,7 +147,8 @@ func (l *Lessor) track(ctx context.Context, event *server.Event) {
 	_, known := l.leases[kv.Lease]
 	l.mu.Unlock()
 	if !known && !server.IsLegacyLease(kv.Lease) {
-		l.confirmOrphans(ctx, kv.Lease)
+		// not here: the read and the deletes would hold up the events
+		l.confirmLater(kv.Lease)
 	}
 }
 
@@ -177,13 +178,11 @@ func (l *Lessor) confirmOrphans(ctx context.Context, id int64) {
 	l.deleteKeys(ctx, keys)
 }
 
-// confirmAllOrphans asks the storage about every lease that has keys and is
-// not in the memory of the lessor: a lease the lessor has dropped, could
-// not read, or whose keys it could not delete.
-func (l *Lessor) confirmAllOrphans(ctx context.Context) {
-	for _, id := range l.unknownLeasesOfKeys() {
-		l.confirmOrphans(ctx, id)
-	}
+// confirmAllOrphans has the storage asked about every lease that has keys
+// and is not in the memory of the lessor: a lease the lessor has dropped,
+// could not read, or whose keys it could not delete.
+func (l *Lessor) confirmAllOrphans() {
+	l.confirmLater(l.unknownLeasesOfKeys()...)
 }
 
 // unknownLeasesOfKeys returns the leases that have keys and are not in the
