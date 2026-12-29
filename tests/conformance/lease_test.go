@@ -4,7 +4,10 @@ import (
 	"sync"
 	"testing"
 
+	"go.etcd.io/etcd/api/v3/etcdserverpb"
 	clientv3 "go.etcd.io/etcd/client/v3"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 )
 
 // A hundred grants, half of them one after another and half at once, give a
@@ -84,5 +87,17 @@ func TestLeaseExpires(t *testing.T) {
 // with InvalidArgument, kine chooses the number. etcd grants such a lease,
 // so the test is skipped there.
 func TestGrantWithIDRejectedOnKine(t *testing.T) {
-	t.Skip("TODO: not written yet")
+	if currentTarget(t) == targetEtcd {
+		t.Skip("etcd grants a lease with the number the client asks for")
+	}
+	conform(t, func(t testing.TB, c *clientv3.Client) {
+		const id = 1<<30 + 7
+		ctx := requestContext(t)
+		leases := etcdserverpb.NewLeaseClient(c.ActiveConnection())
+
+		resp, err := leases.LeaseGrant(ctx, &etcdserverpb.LeaseGrantRequest{TTL: 60, ID: id})
+		if status.Code(err) != codes.InvalidArgument {
+			t.Fatalf("grant of the lease %d: answer %v, error %v, want the code InvalidArgument", id, resp, err)
+		}
+	})
 }

@@ -30,3 +30,11 @@ A test in this table is still run on kine. It has to fail there with the listed 
 |------|------|------|
 | `TestKeyVersionCountsWrites` | the version of a key counts its writes since creation: 1, 2, 3 | kine does not keep the version, it is always 0 |
 | `TestK8sLeaseSharedByKeys` | two keys written a second apart under one lease are deleted together, in one revision, when the lease ends | kine does not keep leases: each key is deleted its time to live after its own write, in a revision of its own |
+
+## Checked on kine only
+
+A test in this table is skipped on etcd: what it checks is a decision of kine, and etcd does it another way.
+
+| Test | etcd | kine |
+|------|------|------|
+| `TestGrantWithIDRejectedOnKine` | a grant may ask for a lease number of its own | kine chooses the number: such a grant is refused with `InvalidArgument` |
