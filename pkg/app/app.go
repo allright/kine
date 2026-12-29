@@ -188,7 +188,7 @@ func New() *cli.App {
 		},
 		&cli.DurationFlag{
 			Name:        "compact-timeout",
-			Usage:       "Timeout for automatic compaction. Default is 5s.",
+			Usage:       "Timeout for a compaction transaction, and for the wait before a compaction asked for by a client. Default is 5s.",
 			Destination: &config.CompactTimeout,
 			Value:       5 * time.Second,
 			EnvVars:     []string{"KINE_COMPACT_TIMEOUT"},

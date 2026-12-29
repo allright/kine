@@ -1049,12 +1049,9 @@ func (s *SQLLog) Compact(ctx context.Context, targetCompactRev int64) (int64, er
 	if targetCompactRev > currentRev {
 		return 0, server.ErrFutureRev
 	}
-	compactRev, _ := s.CompactRevision(s.ctx)
-	if targetCompactRev <= compactRev {
-		return 0, server.ErrCompacted
-	}
 	// manual compact is a no-op unless automatic compaction is disabled
-	if s.compactInterval <= 0 {
+	manual := s.compactInterval <= 0
+	if manual {
 		// compact goes no further than the poll loop has reached. Wait for it,
 		// or the client would be told of a compaction that stopped short.
 		waitCtx, cancel := context.WithTimeout(ctx, s.compactTimeout)
@@ -1062,6 +1059,12 @@ func (s *SQLLog) Compact(ctx context.Context, targetCompactRev int64) (int64, er
 		if err := s.WaitSettled(waitCtx, targetCompactRev); err != nil {
 			return 0, fmt.Errorf("failed to wait for revision %d to be read before compaction: %w", targetCompactRev, err)
 		}
+	}
+	compactRev, _ := s.CompactRevision(s.ctx)
+	if targetCompactRev <= compactRev {
+		return 0, server.ErrCompacted
+	}
+	if manual {
 		s.compactIter(compactRev, targetCompactRev)
 		return s.CurrentRevision(ctx, true)
 	}

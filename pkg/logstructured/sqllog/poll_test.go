@@ -680,6 +680,31 @@ func TestCompactionWaitsForPoll(t *testing.T) {
 	})
 }
 
+// TestCompactionByAnotherServerDuringWait: while a compaction to revision 10
+// waits for the poll, another server compacts to revision 5. The log is still
+// compacted to revision 10.
+func TestCompactionByAnotherServerDuringWait(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		db := fakedb.New(t)
+		db.PutRange(1, 9)
+		db.QueryDelay = 500 * time.Millisecond
+		s, events := startPollWith(t, db, drivers.Config{CompactTimeout: 5 * time.Second})
+		wantSent(t, sentWithin(t, events, 5*time.Second))
+
+		if _, err := s.Append(t.Context(), &server.Event{KV: &server.KeyValue{Key: fakedb.Key(10)}}); err != nil {
+			t.Fatal(err)
+		}
+		time.AfterFunc(100*time.Millisecond, func() { db.CompactTo(5) })
+		if _, err := s.Compact(t.Context(), 10); err != nil {
+			t.Fatal(err)
+		}
+		if compact, _ := db.GetCompactRevision(t.Context()); compact != 10 {
+			t.Errorf("the log was compacted to revision %d, want 10", compact)
+		}
+		wantSent(t, sentWithin(t, events, 5*time.Second), 10)
+	})
+}
+
 // queriesAfterStop counts the queries of the log made after its context was
 // cancelled and holds the second one back for good: a loop that goes on
 // querying would otherwise never let the test see it.
