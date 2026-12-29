@@ -5,6 +5,7 @@ package lease
 import (
 	"context"
 	"errors"
+	"sync"
 
 	"github.com/k3s-io/kine/pkg/server"
 	"google.golang.org/grpc/codes"
@@ -42,15 +43,36 @@ var errRenewOvertaken = status.Error(codes.Unavailable, "etcdserver: lease renew
 // ahead of every try: the lease is still there.
 var errRevokeOvertaken = status.Error(codes.Unavailable, "etcdserver: lease revoke overtaken by renewals")
 
-// Lessor grants, renews and revokes leases.
+// Lessor grants, renews and revokes leases, and ends the ones that are not
+// renewed in their time to live.
 type Lessor struct {
 	storage server.Backend
 	newID   func() int64
+
+	// mu guards the leases and the queue.
+	mu sync.Mutex
+	// leases are the leases the lessor has seen in the storage, by number.
+	leases map[int64]*lease
+	// queue holds the times at which the leases are to be looked at.
+	queue dueQueue
+	// wake tells the expiry that the queue has a new entry.
+	wake chan struct{}
 }
 
-// New returns a Lessor that keeps its leases in the storage.
+// New returns a Lessor that keeps its leases in the storage. It ends no
+// lease until Run is called.
 func New(storage server.Backend) *Lessor {
-	return &Lessor{storage: storage, newID: randomID}
+	return &Lessor{
+		storage: storage,
+		newID:   randomID,
+		leases:  map[int64]*lease{},
+		wake:    make(chan struct{}, 1),
+	}
+}
+
+// Run ends the leases that are not renewed, until the context is done.
+func (l *Lessor) Run(ctx context.Context) {
+	l.runExpiry(ctx)
 }
 
 func (l *Lessor) Grant(ctx context.Context, ttl int64) (int64, error) {
@@ -60,13 +82,15 @@ func (l *Lessor) Grant(ctx context.Context, ttl int64) (int64, error) {
 	for range grantAttempts {
 		id := l.newID()
 		// the record is under no lease: the key expiry would delete it otherwise
-		_, err := l.storage.Create(ctx, recordKey(id), recordValue(ttl), 0)
+		revision, err := l.storage.Create(ctx, recordKey(id), recordValue(ttl), 0)
 		if errors.Is(err, server.ErrKeyExists) {
 			continue
 		}
 		if err != nil {
 			return 0, err
 		}
+		// not left to the watch: the time to live counts from the grant
+		l.observe(id, ttl, revision)
 		return id, nil
 	}
 	return 0, errNoFreeID
