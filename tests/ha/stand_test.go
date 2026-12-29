@@ -17,6 +17,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"syscall"
@@ -299,9 +300,9 @@ func (in input) call(t testing.TB, method, path string, body any) {
 	}
 }
 
-// stall stops every byte on the way, in both directions, and keeps the
-// connections: what was sent waits and arrives at the restore. This is a
-// network that has gone silent.
+// stall drops every byte on the way, in both directions, and keeps the
+// connections; they break when the way is restored. This is a network that
+// has gone silent.
 func (in input) stall(t testing.TB) {
 	t.Helper()
 	for _, stream := range []string{"upstream", "downstream"} {
@@ -321,8 +322,23 @@ func (in input) refuse(t testing.TB) {
 // delay holds every answer of the database back.
 func (in input) delay(t testing.TB, by time.Duration) {
 	t.Helper()
+	in.slow(t, "downstream", by)
+}
+
+// hold keeps what the kine and the database send to each other, for up to
+// an hour, and passes it on when the way is restored. This is a network
+// that delivers late: what a kine wrote before the return of the way
+// reaches the database after it.
+func (in input) hold(t testing.TB) {
+	t.Helper()
+	in.slow(t, "upstream", time.Hour)
+	in.slow(t, "downstream", time.Hour)
+}
+
+func (in input) slow(t testing.TB, stream string, by time.Duration) {
+	t.Helper()
 	in.call(t, http.MethodPost, "/toxics", map[string]any{
-		"name": "delay", "type": "latency", "stream": "downstream", "attributes": map[string]any{"latency": by.Milliseconds()},
+		"name": "delay-" + stream, "type": "latency", "stream": stream, "attributes": map[string]any{"latency": by.Milliseconds()},
 	})
 }
 
@@ -331,7 +347,7 @@ func (in input) restore(t testing.TB) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	for _, toxic := range []string{"stall-upstream", "stall-downstream", "delay"} {
+	for _, toxic := range []string{"stall-upstream", "stall-downstream", "delay-upstream", "delay-downstream"} {
 		// a toxic that was not put is not there to delete
 		_ = in.d.proxy(ctx, http.MethodDelete, "/proxies/"+in.name+"/toxics/"+toxic, nil)
 	}
@@ -452,7 +468,10 @@ type stand struct {
 	// database is the address of the database past the proxy, for what a
 	// test does in it by itself.
 	database string
-	journal  *journal
+	// through are the addresses of the same database through the two
+	// inputs: what a test does there goes the way of that kine.
+	through [2]string
+	journal *journal
 
 	mu       sync.Mutex
 	attempts []*attempt
@@ -484,6 +503,7 @@ func newStand(t *testing.T, options standOptions) *stand {
 	for i := range s.kines {
 		s.inputs[i] = input{d: d, name: inputName(i)}
 		s.inputs[i].restore(t)
+		s.through[i] = d.dsn(d.inputs[i], name)
 		bin := options.binaries[i]
 		if bin == "" {
 			bin = d.bin
@@ -496,7 +516,7 @@ func newStand(t *testing.T, options standOptions) *stand {
 		}
 		s.kines[i] = &kine{
 			d: d, name: fmt.Sprintf("kine %d", i), bin: link, listen: freeAddress(t),
-			dsn: d.dsn(d.inputs[i], name), log: link + ".log",
+			dsn: s.through[i], log: link + ".log",
 		}
 		// one after another: the first one makes the database
 		s.kines[i].start(t)
@@ -563,23 +583,29 @@ func printed(events []event) string {
 // fails the test when none has come within the limit.
 func (s *stand) wait(t *testing.T, a *attempt, limit time.Duration, kinds ...kind) event {
 	t.Helper()
+	e, came := s.waitFor(a, limit, kinds...)
+	if !came {
+		events, _ := s.journal.read()
+		t.Fatalf("%s has not said any of %v in %s; the journal:\n%s", a.who, kinds, limit, printed(events))
+	}
+	return e
+}
+
+// waitFor returns the first event of the attempt of one of the kinds, or
+// false when none has come within the limit.
+func (s *stand) waitFor(a *attempt, limit time.Duration, kinds ...kind) (event, bool) {
 	timeout := time.After(limit)
 	for {
 		events, changed := s.journal.read()
 		for _, e := range events {
-			if e.who != a.who {
-				continue
-			}
-			for _, k := range kinds {
-				if e.kind == k {
-					return e
-				}
+			if e.who == a.who && slices.Contains(kinds, e.kind) {
+				return e, true
 			}
 		}
 		select {
 		case <-changed:
 		case <-timeout:
-			t.Fatalf("%s has not said any of %v in %s; the journal:\n%s", a.who, kinds, limit, printed(events))
+			return event{}, false
 		}
 	}
 }

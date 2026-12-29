@@ -5,7 +5,10 @@ package ha
 import (
 	"context"
 	"fmt"
+	"math/rand/v2"
 	"os"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -43,7 +46,8 @@ func measured(t *testing.T, what string, took time.Duration) {
 
 // holderAndWaiter brings the stand to where every scenario begins: the
 // first client holds the lock through the first kine, and the second one
-// has got the answer to its acquire through the second kine and waits.
+// has got the answer to its acquire through the second kine and waits for
+// the key of the first one to go.
 func holderAndWaiter(t *testing.T, s *stand, ttl int64) (first, second *attempt) {
 	t.Helper()
 	a, b := s.contender("a", 0), s.contender("b", 1)
@@ -55,6 +59,8 @@ func holderAndWaiter(t *testing.T, s *stand, ttl int64) (first, second *attempt)
 	if answer.kind != txnAnswered || answer.note != "" {
 		t.Fatalf("the acquire of the second client: %s %s, want an answer without an error", answer.kind, answer.note)
 	}
+	// the watch is open: a client cut off before that has not waited yet
+	s.wait(t, second, patience, watching, refused)
 	if _, holds := s.said(first, acquired); !holds {
 		t.Fatal("the first client has not got the free lock")
 	}
@@ -144,4 +150,239 @@ func TestKillHolderKine(t *testing.T) {
 // live, and the client of the other kine gets the lock.
 func TestKillHolderOnly(t *testing.T) {
 	killHolder(t, false)
+}
+
+// cutBoth breaks the way of both kine to the database for the time given
+// and returns when the cut began and when the way was back.
+func cutBoth(t *testing.T, s *stand, cut func(input, testing.TB), length time.Duration) (cutAt, backAt time.Time) {
+	t.Helper()
+	cutAt = time.Now()
+	for _, in := range s.inputs {
+		cut(in, t)
+	}
+	time.Sleep(time.Until(cutAt.Add(length)))
+	for _, in := range s.inputs {
+		in.restore(t)
+	}
+	return cutAt, time.Now()
+}
+
+// cutShorterThanLease: the database is away from both kine for 2 seconds,
+// less than what is left of the leases. Nobody loses anything, also not
+// when the database is back and the servers look at their timers: the
+// holder holds, the waiting client waits, and the lock goes over when the
+// holder gives it up.
+//
+// The leases are of 6 seconds here, not of 3. A stock client renews its
+// lease every third of the time to live, half a second late at most, so a
+// lease of 3 seconds is up to 1.5 seconds old when the cut begins, and a
+// cut of 2 seconds may end it by the plain count of time. With 6 seconds
+// the oldest lease is 2.5 seconds old and has 1.5 seconds to spare.
+func cutShorterThanLease(t *testing.T, cut func(input, testing.TB)) {
+	const (
+		ttl    = 6
+		length = 2 * time.Second
+		// calm is how long after the return nothing may happen: the time
+		// to live, the grace of the other kine, a poll, and some more
+		calm = (ttl + 3 + 1 + 2) * time.Second
+	)
+	s := newStand(t, standOptions{})
+	first, second := holderAndWaiter(t, s, ttl)
+
+	cutBoth(t, s, cut, length)
+	if e, came := s.waitFor(first, calm, lost); came {
+		t.Fatalf("the holder has lost the lock over a cut of %s with leases of %d seconds: %s", length, ttl, e.note)
+	}
+	if e, came := s.waitFor(second, 0, acquired, acquiredDead, refused); came {
+		t.Fatalf("the waiting client has stopped waiting while the holder holds: %s %s", e.kind, e.note)
+	}
+
+	wantUnlocked(t, s, first)
+	gaveUp, got := wantHandOver(t, s, first, second)
+	measured(t, "from the release after a short cut to the lock of the next", got.Sub(gaveUp))
+	wantUnlocked(t, s, second)
+}
+
+// comeBack makes the client come for the lock, again when it is refused,
+// until it has held the lock and given it up, and returns when it got it.
+func comeBack(ctx context.Context, s *stand, c *contender) (time.Time, error) {
+	for ctx.Err() == nil {
+		a := c.contend(ctx, 200*time.Millisecond)
+		got, came := s.waitFor(a, patience, acquired, acquiredDead, refused, killed)
+		if !came {
+			return time.Time{}, fmt.Errorf("%s has got no answer in %s", a.who, patience)
+		}
+		if got.kind != acquired {
+			<-a.finished
+			continue
+		}
+		done, came := s.waitFor(a, patience, unlocked, lost, killed)
+		if !came || done.kind != unlocked || done.note != "" {
+			return time.Time{}, fmt.Errorf("%s gives the lock up: %s %s, want it unlocked without an error", a.who, done.kind, done.note)
+		}
+		return got.at, nil
+	}
+	return time.Time{}, fmt.Errorf("%s has not got the lock in %s", c.name, patience)
+}
+
+// cutLongerThanLease: the database is away from both kine for 8 seconds,
+// and the leases of 3 seconds end meanwhile. The holder sees its lease end
+// while the database is away. When it is back the servers end the leases
+// or find them renewed by what was sent before the cut ended; whatever
+// they do, no two clients hold the lock at once, and both clients, coming
+// again with new sessions, get the lock one after the other.
+func cutLongerThanLease(t *testing.T, cut func(input, testing.TB)) {
+	const length = 8 * time.Second
+	s := newStand(t, standOptions{})
+	first, second := holderAndWaiter(t, s, sessionTTL)
+
+	type result struct {
+		at  time.Time
+		err error
+	}
+	lostAt := make(chan result, 1)
+	go func() {
+		e, came := s.waitFor(first, patience, lost)
+		if !came {
+			lostAt <- result{err: fmt.Errorf("the holder has not seen its lease end in %s", patience)}
+			return
+		}
+		lostAt <- result{at: e.at}
+	}()
+	cutAt, backAt := cutBoth(t, s, cut, length)
+	lostFirst := <-lostAt
+	if lostFirst.err != nil {
+		t.Fatal(lostFirst.err)
+	}
+	if !lostFirst.at.Before(backAt) {
+		t.Errorf("the holder has seen its lease end %s after the cut began, want it before the database was back, %s after", lostFirst.at.Sub(cutAt), backAt.Sub(cutAt))
+	}
+	measured(t, "from the cut to the end of the session of the holder", lostFirst.at.Sub(cutAt))
+
+	ctx, cancel := context.WithTimeout(t.Context(), patience)
+	defer cancel()
+	again := make(chan result, 2)
+	for _, c := range []*contender{first.c, second.c} {
+		go func() {
+			at, err := comeBack(ctx, s, c)
+			again <- result{at: at, err: err}
+		}()
+	}
+	waiter := s.wait(t, second, patience, acquired, acquiredDead, refused)
+	t.Logf("the client that waited over the cut: %s %s, %s after the return of the database", waiter.kind, waiter.note, waiter.at.Sub(backAt).Round(time.Millisecond))
+	if waiter.kind == acquired {
+		t.Errorf("the waiting client has got the lock on a session that was not renewed for %s", length)
+	}
+	for range 2 {
+		came := <-again
+		if came.err != nil {
+			t.Fatal(came.err)
+		}
+		measured(t, "from the return of the database to the lock of a new session", came.at.Sub(backAt))
+	}
+}
+
+// The database is away from both kine: for a time shorter than the leases
+// and for a longer one; as a network that went silent and lost what was
+// sent, as a network that delivers what was sent when it is back, and as a
+// database that refuses connections.
+func TestCutDatabaseForAll(t *testing.T) {
+	ways := []struct {
+		name string
+		cut  func(input, testing.TB)
+	}{
+		{"stalled", input.stall},
+		{"held", input.hold},
+		{"refused", input.refuse},
+	}
+	for _, way := range ways {
+		t.Run(way.name+"/2s", func(t *testing.T) { cutShorterThanLease(t, way.cut) })
+		t.Run(way.name+"/8s", func(t *testing.T) { cutLongerThanLease(t, way.cut) })
+	}
+}
+
+// longRunEnv shortens TestTwoContendersLongRun while the stand is worked
+// on: a duration like 20s.
+const longRunEnv = "KINE_HA_LONG"
+
+// Four clients, two at each kine, take the lock in turns for two minutes,
+// and every few seconds one of them is killed, whether it holds the lock or
+// waits for it: the journal never has two holders, every client has held
+// the lock, and some were killed with the lock in their hands.
+func TestTwoContendersLongRun(t *testing.T) {
+	duration, wantHolds := 2*time.Minute, 3
+	if short := os.Getenv(longRunEnv); short != "" {
+		var err error
+		if duration, err = time.ParseDuration(short); err != nil {
+			t.Fatalf("%s: %v", longRunEnv, err)
+		}
+		wantHolds = 1
+	}
+	s := newStand(t, standOptions{})
+	seed := uint64(time.Now().UnixNano())
+	t.Logf("seed %d", seed)
+	ctx, cancel := context.WithTimeout(t.Context(), duration)
+	defer cancel()
+
+	contenders := []*contender{s.contender("a", 0), s.contender("b", 1), s.contender("c", 0), s.contender("d", 1)}
+	var clients sync.WaitGroup
+	for i, c := range contenders {
+		random := rand.New(rand.NewPCG(seed, uint64(i)))
+		clients.Go(func() {
+			for ctx.Err() == nil {
+				a := c.contend(ctx, time.Duration(20+random.IntN(180))*time.Millisecond)
+				<-a.finished
+				if _, held := s.said(a, acquired); !held {
+					// refused or killed in the line: not at once again
+					sleep(ctx, 100*time.Millisecond)
+				}
+			}
+		})
+	}
+	random := rand.New(rand.NewPCG(seed, uint64(len(contenders))))
+	for sleep(ctx, time.Duration(1000+random.IntN(3000))*time.Millisecond) {
+		c := contenders[random.IntN(len(contenders))]
+		c.mu.Lock()
+		current := c.current
+		c.mu.Unlock()
+		current.kill()
+	}
+	clients.Wait()
+
+	events, _ := s.journal.read()
+	holds := map[string]int{}
+	held := map[string]bool{}
+	for _, h := range holdsOf(events) {
+		name, _, _ := strings.Cut(h.who, "#")
+		holds[name]++
+		held[h.who] = true
+	}
+	killedHolders := 0
+	for _, e := range events {
+		// an attempt says killed only when it has not ended by itself: with
+		// the lock in its hands, when it has ever had it
+		if e.kind == killed && e.note == "" && held[e.who] {
+			killedHolders++
+		}
+	}
+	t.Logf("holds by client: %v; killed with the lock: %d", holds, killedHolders)
+	for _, c := range contenders {
+		if holds[c.name] < wantHolds {
+			t.Errorf("client %s has held the lock %d times in %s, want %d at least", c.name, holds[c.name], duration, wantHolds)
+		}
+	}
+	if killedHolders == 0 {
+		t.Errorf("no client was killed with the lock in %s: the run has shown nothing about a dead holder", duration)
+	}
+}
+
+// sleep waits for the time given and tells whether the context is still
+// not done.
+func sleep(ctx context.Context, d time.Duration) bool {
+	select {
+	case <-ctx.Done():
+		return false
+	case <-time.After(d):
+		return true
+	}
 }

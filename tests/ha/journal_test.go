@@ -20,6 +20,9 @@ const (
 	// client, and its answer has come.
 	txnSent     kind = "txn-sent"
 	txnAnswered kind = "txn-answered"
+	// watching: the watch of a waiting client is open at the server: from
+	// here on the client waits for the key before its own to go.
+	watching kind = "watching"
 	// acquired: Lock has returned without an error on a session that is
 	// alive. The hold begins.
 	acquired kind = "acquired"

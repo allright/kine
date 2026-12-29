@@ -189,12 +189,39 @@ func (a *attempt) journalTxn(ctx context.Context, method string, req, reply any,
 	return err
 }
 
+// journalWatch says when the server has answered the first watch of the
+// client: Lock opens one when the lock is taken, to wait for its turn.
+func (a *attempt) journalWatch(ctx context.Context, desc *grpc.StreamDesc, cc *grpc.ClientConn, method string, streamer grpc.Streamer, opts ...grpc.CallOption) (grpc.ClientStream, error) {
+	stream, err := streamer(ctx, desc, cc, method, opts...)
+	if err != nil || method != "/etcdserverpb.Watch/Watch" {
+		return stream, err
+	}
+	return &watchStream{ClientStream: stream, a: a}, nil
+}
+
+// watchStream is the stream of the watches of an attempt.
+type watchStream struct {
+	grpc.ClientStream
+	a    *attempt
+	once sync.Once
+}
+
+// RecvMsg passes the answers of the server on; the first one says that a
+// watch was created.
+func (w *watchStream) RecvMsg(m any) error {
+	err := w.ClientStream.RecvMsg(m)
+	if err == nil {
+		w.once.Do(func() { w.a.say(watching, time.Now(), 0, "") })
+	}
+	return err
+}
+
 func (a *attempt) run(ctx context.Context) {
 	defer close(a.finished)
 	defer a.cancel()
 	client, err := clientv3.New(clientv3.Config{
 		Endpoints: a.c.endpoints, DialTimeout: 5 * time.Second, Logger: zap.NewNop(), Context: ctx,
-		DialOptions: []grpc.DialOption{grpc.WithChainUnaryInterceptor(a.journalTxn)},
+		DialOptions: []grpc.DialOption{grpc.WithChainUnaryInterceptor(a.journalTxn), grpc.WithChainStreamInterceptor(a.journalWatch)},
 	})
 	if err != nil {
 		a.end(refused, time.Now(), "client: "+err.Error())
@@ -282,8 +309,10 @@ func (a *attempt) hold(ctx context.Context, session *concurrency.Session, mutex 
 		case <-a.releasing:
 		case <-enough:
 		case <-ctx.Done():
-			// killed, or the test is over
+			// killed, or stopped with the test: the same for the hold, and
+			// a killed attempt has said so already
 			expiry.Stop()
+			a.end(killed, time.Now(), "stopped")
 			return
 		case <-session.Done():
 			expiry.Stop()
