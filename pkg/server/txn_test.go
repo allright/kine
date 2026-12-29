@@ -82,6 +82,10 @@ func memoryBackend(t *testing.T) server.Backend {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// the record the lessor keeps of the lease of the session
+	if _, err := backend.Create(t.Context(), server.LeaseRecordKey(sessionLease), []byte("60"), 0); err != nil {
+		t.Fatal(err)
+	}
 	return backend
 }
 
@@ -95,12 +99,17 @@ type settledStub struct {
 	stands bool
 	// settled is what SettledRevision returns.
 	settled int64
+	// onWait is called by WaitSettled before it returns.
+	onWait func()
 }
 
 func (s *settledStub) WaitSettled(ctx context.Context, rev int64) error {
 	s.mu.Lock()
 	s.waited = append(s.waited, rev)
 	s.mu.Unlock()
+	if s.onWait != nil {
+		s.onWait()
+	}
 	if s.stands {
 		<-ctx.Done()
 		return ctx.Err()
@@ -499,5 +508,42 @@ func TestCreateTimesOutWhilePollStands(t *testing.T) {
 	}
 	if len(settled.waited) != 1 {
 		t.Errorf("the delete and the resign have waited for a revision: %v", settled.waited)
+	}
+}
+
+// The lease of a session is ended by another kine a moment ago, and the
+// lessor of this kine, which has not seen it yet, still says that the
+// lease is there. The acquire is refused with ErrLeaseNotFound and leaves
+// no key: after the wait for the settled revision the record of the lease
+// is read from the storage once, and then the end of the lease is there to
+// see, also when it came during the wait.
+func TestTxnRejectsLeaseRevokedMomentAgo(t *testing.T) {
+	for _, when := range []string{"before the acquire", "during the wait for the settled revision"} {
+		t.Run(when, func(t *testing.T) {
+			backend := memoryBackend(t)
+			endLease := func() {
+				if _, _, deleted, err := backend.Delete(context.Background(), server.LeaseRecordKey(sessionLease), 0); err != nil || !deleted {
+					t.Errorf("the end of the lease: deleted %v, error %v", deleted, err)
+				}
+			}
+			settled := &settledStub{}
+			if when == "before the acquire" {
+				endLease()
+			} else {
+				settled.onWait = endLease
+			}
+			kv := server.New(ordered(backend, settled), &askedLessor{exists: true}, "", 0, "")
+
+			resp, err := kv.Txn(t.Context(), acquireTxn(lockKey, sessionLease))
+			if !errors.Is(err, server.ErrLeaseNotFound) {
+				t.Errorf("answer %v, error %v; want %v", resp, err, server.ErrLeaseNotFound)
+			}
+			if len(settled.waited) != 1 {
+				t.Errorf("the acquire has waited for the revisions %v, want one: the lease is read after the wait", settled.waited)
+			}
+			if left := stored(t, backend, lockKey); left != nil {
+				t.Errorf("the key of the acquire is left as %+v, want it deleted", left)
+			}
+		})
 	}
 }
