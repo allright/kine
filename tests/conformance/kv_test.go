@@ -1,8 +1,10 @@
 package conformance
 
 import (
+	"errors"
 	"testing"
 
+	"go.etcd.io/etcd/api/v3/v3rpc/rpctypes"
 	clientv3 "go.etcd.io/etcd/client/v3"
 )
 
@@ -262,5 +264,18 @@ func TestDeleteReturnsPreviousValue(t *testing.T) {
 		if string(previous.Key) != key || string(previous.Value) != "two" || previous.CreateRevision != created || previous.ModRevision != written {
 			t.Errorf("previous value = %v, want %s = two, created at %d, written at %d", previous, key, created, written)
 		}
+	})
+}
+
+// A delete without a key is refused, and the keys of others stay.
+func TestDeleteEmptyKeyRefused(t *testing.T) {
+	conform(t, func(t testing.TB, c *clientv3.Client) {
+		const key = "/conformance/bystander"
+
+		put(t, c, key, "one")
+		if _, err := c.Delete(requestContext(t), ""); !errors.Is(err, rpctypes.ErrEmptyKey) {
+			t.Errorf("delete of an empty key: error %v, want %v", err, rpctypes.ErrEmptyKey)
+		}
+		get(t, c, key)
 	})
 }
