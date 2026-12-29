@@ -140,3 +140,31 @@ func TestForeignLeaseWaitsGrace(t *testing.T) {
 		})
 	}
 }
+
+// A lease renewed through this lessor lives its time to live from the
+// renewal, also when the event of the renewal does not come: the lessor
+// does not wait for it, and does not try to end the lease before.
+func TestRenewStartsTimeToLiveAtOnce(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx := t.Context()
+		storage := newStorage(t)
+		lessor := New(unwatched{storage})
+		go lessor.Run(ctx)
+		start := time.Now()
+
+		id := grant(ctx, t, lessor, 10)
+		sleepUntil(t, start, 5*time.Second)
+		if ttl, err := lessor.Renew(ctx, id); err != nil || ttl != 10 {
+			t.Fatalf("renewal: time to live %d, error %v, want 10", ttl, err)
+		}
+
+		sleepUntil(t, start, 15*time.Second-time.Millisecond)
+		if stored(ctx, t, storage, id) == nil {
+			t.Fatalf("the lease is gone before 15 s, 10 s after its renewal")
+		}
+		sleepUntil(t, start, 15*time.Second+time.Millisecond)
+		if stored(ctx, t, storage, id) != nil {
+			t.Errorf("the lease is still there 10 s after its renewal: the time to live did not start at the renewal")
+		}
+	})
+}
