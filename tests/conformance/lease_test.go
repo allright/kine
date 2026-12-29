@@ -1,8 +1,10 @@
 package conformance
 
 import (
+	"context"
 	"sync"
 	"testing"
+	"time"
 
 	"go.etcd.io/etcd/api/v3/etcdserverpb"
 	clientv3 "go.etcd.io/etcd/client/v3"
@@ -60,7 +62,48 @@ func TestGrantUniqueIDs(t *testing.T) {
 // every answer of the keep alive carries its number and a time to live above
 // zero.
 func TestKeepAliveExtends(t *testing.T) {
-	t.Skip("TODO: not written yet")
+	conform(t, func(t testing.TB, c *clientv3.Client) {
+		const ttl = 2
+		const observeFor = 5 * time.Second
+		ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+		defer cancel()
+
+		lease, err := c.Grant(ctx, ttl)
+		if err != nil {
+			t.Fatalf("lease grant: %v", err)
+		}
+		if lease.TTL != ttl {
+			t.Fatalf("lease granted for %d seconds, want %d", lease.TTL, ttl)
+		}
+		kept, err := c.KeepAlive(ctx, lease.ID)
+		if err != nil {
+			t.Fatalf("keep alive: %v", err)
+		}
+
+		answers := 0
+		for done := time.After(observeFor); done != nil; {
+			select {
+			case answer, open := <-kept:
+				if !open {
+					t.Fatalf("keep alive channel closed after %d answers", answers)
+				}
+				if answer.ID != lease.ID || answer.TTL != ttl {
+					t.Fatalf("keep alive answer: lease %x with a time to live of %d, want the lease %x with %d", answer.ID, answer.TTL, lease.ID, ttl)
+				}
+				answers++
+			case <-done:
+				done = nil
+			}
+		}
+		// the client renews every third of the time to live
+		if answers < 3 {
+			t.Errorf("%d keep alive answers in %s, want at least 3", answers, observeFor)
+		}
+		last, err := c.KeepAliveOnce(ctx, lease.ID)
+		if err != nil || last.TTL != ttl {
+			t.Errorf("keep alive after %s: answer %v, error %v, want a time to live of %d", observeFor, last, err, ttl)
+		}
+	})
 }
 
 // The keep alive of a lease that was never granted is answered with a time
