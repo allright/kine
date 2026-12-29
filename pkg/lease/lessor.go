@@ -56,6 +56,13 @@ func (l *Lessor) Grant(ctx context.Context, ttl int64) (int64, error) {
 }
 
 func (l *Lessor) Renew(ctx context.Context, id int64) (int64, error) {
+	_, record, err := l.storage.Get(ctx, recordKey(id), 0, false)
+	if err != nil {
+		return 0, err
+	}
+	if record == nil {
+		return 0, nil
+	}
 	return 0, errors.New("lease keep alive is not supported")
 }
 

@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"errors"
+	"io"
 
 	"go.etcd.io/etcd/api/v3/etcdserverpb"
 	"google.golang.org/grpc/codes"
@@ -35,8 +36,31 @@ func (s *KVServerBridge) LeaseRevoke(context.Context, *etcdserverpb.LeaseRevokeR
 	return nil, errors.New("lease revoke is not supported")
 }
 
-func (s *KVServerBridge) LeaseKeepAlive(etcdserverpb.Lease_LeaseKeepAliveServer) error {
-	return errors.New("lease keep alive is not supported")
+// LeaseKeepAlive renews the lease of every request of the stream. A lease
+// that does not exist is answered with a time to live of 0, the way etcd
+// does; an error of the lessor ends the stream, and never reads as a renewal.
+func (s *KVServerBridge) LeaseKeepAlive(stream etcdserverpb.Lease_LeaseKeepAliveServer) error {
+	for {
+		req, err := stream.Recv()
+		if err == io.EOF {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		ttl, err := s.lessor.Renew(stream.Context(), req.ID)
+		if err != nil {
+			return err
+		}
+		resp := &etcdserverpb.LeaseKeepAliveResponse{
+			Header: &etcdserverpb.ResponseHeader{},
+			ID:     req.ID,
+			TTL:    ttl,
+		}
+		if err := stream.Send(resp); err != nil {
+			return err
+		}
+	}
 }
 
 func (s *KVServerBridge) LeaseTimeToLive(context.Context, *etcdserverpb.LeaseTimeToLiveRequest) (*etcdserverpb.LeaseTimeToLiveResponse, error) {
