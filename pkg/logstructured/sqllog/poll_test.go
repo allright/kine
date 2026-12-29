@@ -1,12 +1,89 @@
 package sqllog
 
-import "testing"
+import (
+	"context"
+	"errors"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"testing/synctest"
+	"time"
+
+	"github.com/k3s-io/kine/pkg/drivers"
+	"github.com/k3s-io/kine/pkg/logstructured/internal/fakedb"
+	"github.com/k3s-io/kine/pkg/server"
+)
+
+var errFill = errors.New("fill failed")
+
+// startPoll starts the poll loop of a log over db and returns the channel it
+// sends its batches to. The loop is stopped and awaited when the test ends.
+func startPoll(t *testing.T, db *fakedb.DB) (*SQLLog, chan server.EventBatch) {
+	t.Helper()
+	ctx, cancel := context.WithCancel(t.Context())
+	wg := &sync.WaitGroup{}
+	s := New(db, wg, &drivers.Config{PollInterval: time.Second, PollBatchSize: 500})
+	s.ctx = ctx
+	events, err := s.startWatch()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		cancel()
+		for range events {
+		}
+		wg.Wait()
+	})
+	return s, events
+}
+
+// sentWithin lets the given time pass and returns the revisions of the events
+// the poll loop has sent by then. A fill row among them fails the test.
+func sentWithin(t *testing.T, events chan server.EventBatch, d time.Duration) []int64 {
+	t.Helper()
+	time.Sleep(d)
+	var revisions []int64
+	for {
+		synctest.Wait()
+		select {
+		case batch := <-events:
+			for _, event := range batch.Events {
+				if strings.HasPrefix(event.KV.Key, "gap-") {
+					t.Errorf("fill row %s was sent to watchers", event.KV.Key)
+				}
+				revisions = append(revisions, event.KV.ModRevision)
+			}
+		default:
+			return revisions
+		}
+	}
+}
+
+func wantSent(t *testing.T, got []int64, want ...int64) {
+	t.Helper()
+	if !slices.Equal(got, want) {
+		t.Fatalf("events sent: %v, want %v", got, want)
+	}
+}
 
 // TestGapNotPassedWithoutRow: row 10 is not visible, row 11 is, and each poll
 // query takes longer than a second. The event of row 11 is not sent until row 10
 // or its fill row is visible.
 func TestGapNotPassedWithoutRow(t *testing.T) {
-	t.Skip("TODO: not written yet")
+	synctest.Test(t, func(t *testing.T) {
+		db := fakedb.New(t)
+		db.PutRange(1, 9)
+		db.QueryDelay = 1500 * time.Millisecond
+		db.FillFunc = func(context.Context, int64) error { return errFill }
+		_, events := startPoll(t, db)
+
+		db.Put(11)
+		wantSent(t, sentWithin(t, events, 10*time.Second))
+
+		db.Put(10)
+		wantSent(t, sentWithin(t, events, 10*time.Second), 10, 11)
+	})
 }
 
 // TestGapPassedAfterFillInserted: Fill inserts the fill row of revision 10.

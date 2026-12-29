@@ -86,8 +86,8 @@ func (d *DB) InsertFill(revision int64) error {
 	return nil
 }
 
-// Compact sets the compact revision and removes the given rows.
-func (d *DB) Compact(revision int64, removed ...int64) {
+// CompactTo sets the compact revision and removes the given rows.
+func (d *DB) CompactTo(revision int64, removed ...int64) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	d.compact = revision
