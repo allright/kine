@@ -58,7 +58,7 @@ func TestWatchCompactedRevisionFails(t *testing.T) {
 				t.Fatalf("watch from a compacted revision: error %v with %d events, want %v", resp.Err(), len(resp.Events), rpctypes.ErrCompacted)
 			}
 			if !resp.Canceled {
-				t.Errorf("watch from a compacted revision is not cancelled")
+				t.Error("watch from a compacted revision is not cancelled")
 			}
 			if resp.CompactRevision != third {
 				t.Errorf("compact revision = %d, want %d, the revision the history was compacted to", resp.CompactRevision, third)
