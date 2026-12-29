@@ -89,25 +89,88 @@ func TestGapNotPassedWithoutRow(t *testing.T) {
 // TestGapPassedAfterFillInserted: Fill inserts the fill row of revision 10.
 // The event of row 11 is sent and the fill row is not shown to watchers.
 func TestGapPassedAfterFillInserted(t *testing.T) {
-	t.Skip("TODO: not written yet")
+	synctest.Test(t, func(t *testing.T) {
+		db := fakedb.New(t)
+		db.PutRange(1, 9)
+		_, events := startPoll(t, db)
+
+		db.Put(11)
+		wantSent(t, sentWithin(t, events, 5*time.Second), 11)
+		if fills := db.Fills(); !slices.Equal(fills, []int64{10}) {
+			t.Errorf("Fill called for %v, want [10]", fills)
+		}
+		if err := db.InsertFill(10); !errors.Is(err, fakedb.ErrTaken) {
+			t.Errorf("revision 10 is not taken by a fill row: %v", err)
+		}
+	})
 }
 
 // TestGapPassedAfterRowAppears: Fill answers that revision 10 is taken.
 // The events of rows 10 and 11 are sent in order.
 func TestGapPassedAfterRowAppears(t *testing.T) {
-	t.Skip("TODO: not written yet")
+	synctest.Test(t, func(t *testing.T) {
+		db := fakedb.New(t)
+		db.PutRange(1, 9)
+		db.FillFunc = func(context.Context, int64) error {
+			// The insert commits just before the fill: the revision is taken,
+			// which PostgreSQL reports as success.
+			db.Put(10)
+			return nil
+		}
+		_, events := startPoll(t, db)
+
+		db.Put(11)
+		wantSent(t, sentWithin(t, events, 5*time.Second), 10, 11)
+	})
 }
 
 // TestGapPassedWhenFillOnlyErrors: Fill always returns an error, as MySQL does
 // for a taken revision, and row 10 has appeared. The events of rows 10 and 11 are sent.
 func TestGapPassedWhenFillOnlyErrors(t *testing.T) {
-	t.Skip("TODO: not written yet")
+	synctest.Test(t, func(t *testing.T) {
+		db := fakedb.New(t)
+		db.PutRange(1, 9)
+		db.FillFunc = func(context.Context, int64) error {
+			db.Put(10)
+			return fakedb.ErrTaken
+		}
+		_, events := startPoll(t, db)
+
+		db.Put(11)
+		wantSent(t, sentWithin(t, events, 5*time.Second), 10, 11)
+	})
 }
 
 // TestFillErrorIsRetriedNotSkipped: Fill fails twice and inserts the fill row
 // on the third call. The event of row 11 is sent after the third call, not before.
 func TestFillErrorIsRetriedNotSkipped(t *testing.T) {
-	t.Skip("TODO: not written yet")
+	synctest.Test(t, func(t *testing.T) {
+		db := fakedb.New(t)
+		db.PutRange(1, 9)
+		db.FillFunc = func(context.Context, int64) error {
+			if len(db.Fills()) < 3 {
+				return errFill
+			}
+			return db.InsertFill(10)
+		}
+		_, events := startPoll(t, db)
+
+		db.Put(11)
+		// Each failed Fill waits for the next poll interval of one second.
+		for range 10 {
+			if len(db.Fills()) == 2 {
+				break
+			}
+			wantSent(t, sentWithin(t, events, time.Second))
+		}
+		if fills := len(db.Fills()); fills != 2 {
+			t.Fatalf("Fill called %d times in 10 seconds, want 2", fills)
+		}
+		wantSent(t, sentWithin(t, events, time.Second), 11)
+		if fills := len(db.Fills()); fills != 3 {
+			t.Errorf("Fill called %d times, want 3", fills)
+		}
+	})
 }
 
 // TestPollStandsWhileFillHangs: Fill does not answer for a minute. Each call is
