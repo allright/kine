@@ -406,9 +406,11 @@ func TestPollStopsWhenDatabaseRevisionWentBack(t *testing.T) {
 		db.PutRange(1, 20)
 		_, events := startPollWith(t, db, drivers.Config{CompactInterval: checkInterval})
 
-		// The database is restored from a copy that ends at revision 15.
+		// The poll has read the log up to revision 20 when the database is
+		// restored from a copy that ends at revision 15.
+		sentWithin(t, events, 10*time.Second)
 		db.Remove(16, 17, 18, 19, 20)
-		sentWithin(t, events, checkInterval)
+		sentWithin(t, events, checkInterval-10*time.Second)
 		if n := stops.Load(); n != 0 {
 			t.Fatalf("kine stopped %d times after one check, want none before the second", n)
 		}
