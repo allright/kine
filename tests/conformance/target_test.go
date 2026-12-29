@@ -83,7 +83,7 @@ func conform(t *testing.T, body func(t testing.TB, c *clientv3.Client)) {
 	if !diff.matches(failures) {
 		t.Fatalf("listed as a known difference from etcd failing with %q, but fails another way on %s: %q", diff.failure, target, failures)
 	}
-	t.Skipf("KNOWN DIFFERENCE from etcd on %s: %s (%s)", target, diff.reason, failures[0])
+	t.Skipf("KNOWN DIFFERENCE from etcd on %s: %s %q", target, diff.reason, failures)
 }
 
 // skipKineDataRace keeps a test that trips over a data race inside kine out
@@ -207,7 +207,7 @@ func postgresEndpoint(t testing.TB) string {
 type difference struct {
 	// reason says what kine does instead, and what will change it.
 	reason string
-	// failure is a part of the first failure message of the test on kine.
+	// failure is a part of every failure message of the test on kine.
 	failure string
 }
 
@@ -222,7 +222,16 @@ var knownDifferences = map[string]difference{
 
 // matches reports whether the test failed the way the difference says.
 func (d difference) matches(failures []string) bool {
-	return len(failures) > 0 && strings.Contains(failures[0], d.failure)
+	if len(failures) == 0 {
+		return false
+	}
+	// every message: a failure that is not listed must not hide behind the listed one
+	for _, failure := range failures {
+		if !strings.Contains(failure, d.failure) {
+			return false
+		}
+	}
+	return true
 }
 
 // observeFailure runs body and returns its failure messages instead of
