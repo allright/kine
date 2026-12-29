@@ -25,6 +25,10 @@ func (l *LimitedServer) list(ctx context.Context, r *etcdserverpb.RangeRequest) 
 		revision = r.Revision
 	}
 
+	if !r.CountOnly && r.SortTarget == etcdserverpb.RangeRequest_CREATE {
+		return l.listSorted(ctx, key, end, revision, r)
+	}
+
 	limit := r.Limit
 	if limit > 0 {
 		limit++
@@ -71,5 +75,25 @@ func (l *LimitedServer) list(ctx context.Context, r *etcdserverpb.RangeRequest) 
 		Kvs:    kvs,
 		More:   more,
 		Count:  count,
+	}, nil
+}
+
+// listSorted answers a list sorted by create revision. The backend returns keys
+// in the order of their names, so the limit applies only after sorting.
+func (l *LimitedServer) listSorted(ctx context.Context, key, end string, revision int64, r *etcdserverpb.RangeRequest) (*RangeResponse, error) {
+	currentRev, kvs, err := l.backend.List(ctx, key, end, 0, revision, r.KeysOnly)
+	logrus.Tracef("LIST SORTED key=%s, end=%s, revision=%d, currentRev=%d count=%d, limit=%d, keysOnly=%v", key, end, revision, currentRev, len(kvs), r.Limit, r.KeysOnly)
+	if err != nil {
+		return nil, err
+	}
+
+	sortKVs(kvs, r.SortOrder)
+	if r.Limit > 0 && int64(len(kvs)) > r.Limit {
+		kvs = kvs[:r.Limit]
+	}
+
+	return &RangeResponse{
+		Header: &etcdserverpb.ResponseHeader{Revision: currentRev},
+		Kvs:    kvs,
 	}, nil
 }

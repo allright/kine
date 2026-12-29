@@ -18,12 +18,14 @@ func (k *KVServerBridge) Range(ctx context.Context, r *etcdserverpb.RangeRequest
 		return nil, unsupported("maxCreateRevision")
 	}
 
-	if r.SortOrder != 0 {
-		return nil, unsupported("sortOrder")
-	}
+	if r.SortTarget != etcdserverpb.RangeRequest_CREATE {
+		if r.SortOrder != 0 {
+			return nil, unsupported("sortOrder")
+		}
 
-	if r.SortTarget != 0 {
-		return nil, unsupported("sortTarget")
+		if r.SortTarget != 0 {
+			return nil, unsupported("sortTarget")
+		}
 	}
 
 	if r.Serializable {
