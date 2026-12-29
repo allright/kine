@@ -82,6 +82,41 @@ func memoryBackend(t *testing.T) server.Backend {
 	return backend
 }
 
+// settledStub is the order of revisions of a backend, as a test sets it.
+type settledStub struct {
+	mu sync.Mutex
+	// waited are the revisions WaitSettled was called with.
+	waited []int64
+	// stands makes WaitSettled wait for the end of its context: the poll
+	// of the log stands on a missing revision.
+	stands bool
+	// settled is what SettledRevision returns.
+	settled int64
+}
+
+func (s *settledStub) WaitSettled(ctx context.Context, rev int64) error {
+	s.mu.Lock()
+	s.waited = append(s.waited, rev)
+	s.mu.Unlock()
+	if s.stands {
+		<-ctx.Done()
+		return ctx.Err()
+	}
+	return nil
+}
+
+func (s *settledStub) SettledRevision(context.Context) (int64, error) {
+	return s.settled, nil
+}
+
+// ordered returns the backend as one that orders its revisions.
+func ordered(backend server.Backend, settled *settledStub) server.Backend {
+	return struct {
+		server.Backend
+		server.RevisionWaiter
+	}{backend, settled}
+}
+
 // stored returns the key as the storage has it, nil when it is not there.
 func stored(t *testing.T, backend server.Backend, key string) *server.KeyValue {
 	t.Helper()
@@ -116,7 +151,7 @@ func TestRecipeTxnRejectsLegacyLease(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name+"/acquire", func(t *testing.T) {
 			backend := memoryBackend(t)
-			kv := server.New(backend, &tc.lessor, "", 0, "")
+			kv := server.New(ordered(backend, &settledStub{}), &tc.lessor, "", 0, "")
 
 			resp, err := kv.Txn(t.Context(), acquireTxn(lockKey, tc.lease))
 			if !errors.Is(err, tc.wantErr) {
@@ -307,7 +342,7 @@ func TestTxnElseBranchNeverEmpty(t *testing.T) {
 	for _, times := range []int{1, 4} {
 		storage := memoryBackend(t)
 		backend := &vanishingBackend{Backend: storage, times: times}
-		kv := server.New(backend, &askedLessor{exists: true}, "", 0, "")
+		kv := server.New(ordered(backend, &settledStub{}), &askedLessor{exists: true}, "", 0, "")
 
 		resp, err := kv.Txn(t.Context(), acquireTxn(lockKey, sessionLease))
 		if err != nil {
@@ -327,12 +362,43 @@ func TestTxnElseBranchNeverEmpty(t *testing.T) {
 
 	storage := memoryBackend(t)
 	backend := &vanishingBackend{Backend: storage, times: 100}
-	kv := server.New(backend, &askedLessor{exists: true}, "", 0, "")
+	kv := server.New(ordered(backend, &settledStub{}), &askedLessor{exists: true}, "", 0, "")
 	resp, err := kv.Txn(t.Context(), acquireTxn(lockKey, sessionLease))
 	if status.Code(err) != codes.Unavailable {
 		t.Errorf("the key vanished at every attempt: answer %v, error %v; want the code Unavailable", resp, err)
 	}
 	if backend.creates != 5 {
 		t.Errorf("the key vanished at every attempt: %d creates were tried, want 5", backend.creates)
+	}
+}
+
+// A backend that does not order its revisions, as NATS: a transaction that
+// creates its key is refused as before, with InvalidArgument, and writes
+// nothing, since its answer could not wait for the rivals that commit late.
+// A proclaim and a resign, which wait for nothing, are run.
+func TestCreateOnBackendWithoutWaiter(t *testing.T) {
+	backend := memoryBackend(t)
+	kv := server.New(backend, &askedLessor{exists: true}, "", 0, "")
+
+	resp, err := kv.Txn(t.Context(), acquireTxn(lockKey, sessionLease))
+	if !errors.Is(err, server.ErrNotSupported) {
+		t.Errorf("acquire: answer %v, error %v; want %v", resp, err, server.ErrNotSupported)
+	}
+	if kv := stored(t, backend, lockKey); kv != nil {
+		t.Fatalf("acquire has written the key %+v, want nothing", kv)
+	}
+
+	created, err := backend.Create(t.Context(), lockKey, []byte("first"), 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resp, err := kv.Txn(t.Context(), proclaimTxn(lockKey, created, sessionLease)); err != nil || !resp.Succeeded {
+		t.Errorf("proclaim: answer %v, error %v; want a success", resp, err)
+	}
+	if resp, err := kv.Txn(t.Context(), resignTxn(lockKey, created)); err != nil || !resp.Succeeded {
+		t.Errorf("resign: answer %v, error %v; want a success", resp, err)
+	}
+	if kv := stored(t, backend, lockKey); kv != nil {
+		t.Errorf("the key is left as %+v after the resign", kv)
 	}
 }
