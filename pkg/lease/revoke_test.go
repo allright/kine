@@ -3,6 +3,7 @@ package lease
 import (
 	"context"
 	"errors"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
@@ -215,5 +216,61 @@ func TestRevokeWaitsForFirstReadOfKeys(t *testing.T) {
 			t.Fatal("revoke has not answered after the lessor has read the keys")
 		}
 		wantKeys(ctx, t, inner, false, "when the revoke has answered", key)
+	})
+}
+
+// eventBeforeAnswer is a storage whose delete of a lease record is answered
+// after the lessor has got its event, the way a fast feed gets ahead of the
+// caller of the delete.
+type eventBeforeAnswer struct {
+	server.Backend
+}
+
+func (s eventBeforeAnswer) Delete(ctx context.Context, key string, revision int64) (int64, *server.KeyValue, bool, error) {
+	current, kv, deleted, err := s.Backend.Delete(ctx, key, revision)
+	if strings.HasPrefix(key, recordPrefix) {
+		synctest.Wait()
+	}
+	return current, kv, deleted, err
+}
+
+// The lessor has got the event of the end of a lease before the revoke
+// starts to wait for it, and no write follows. The revoke answers: the
+// events up to the very revision of the end are all it waits for.
+func TestRevokeDoesNotWaitForEventItHasGot(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx := t.Context()
+		lessor := New(eventBeforeAnswer{newStorage(t)})
+		go lessor.Run(ctx)
+		synctest.Wait()
+
+		id := grant(ctx, t, lessor, 30)
+		synctest.Wait()
+		caller, cancel := context.WithTimeout(ctx, time.Minute)
+		defer cancel()
+		if err := lessor.Revoke(caller, id); err != nil {
+			t.Errorf("revoke: %v", err)
+		}
+	})
+}
+
+// A key written under a lease the lessor knows costs no read of the
+// storage: the lessor asks about the lease of a key only when it does not
+// know the lease.
+func TestKeyUnderKnownLeaseCostsNoRead(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx := t.Context()
+		storage := &countedReads{Backend: newStorage(t)}
+		lessor := New(storage)
+		go lessor.Run(ctx)
+		synctest.Wait()
+
+		id := grant(ctx, t, lessor, 30)
+		putUnder(ctx, t, storage.Backend, "/locks/a", id)
+		putUnder(ctx, t, storage.Backend, "/registry/events/b", 60)
+		synctest.Wait()
+		if storage.reads != 0 {
+			t.Errorf("%d reads of the storage after writes under a known lease and under a time to live of the old kind, want none", storage.reads)
+		}
 	})
 }
