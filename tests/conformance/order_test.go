@@ -59,10 +59,11 @@ func kineClient(t *testing.T, backend string) *clientv3.Client {
 	return client
 }
 
-// watchPrefix opens a watch and returns once the server has created it.
-func watchPrefix(t *testing.T, c *clientv3.Client, prefix string) *watchEvents {
+// watchPrefix opens a watch, with opts if any, and returns once the server has
+// created it.
+func watchPrefix(t *testing.T, c *clientv3.Client, prefix string, opts ...clientv3.OpOption) *watchEvents {
 	t.Helper()
-	watch := c.Watch(t.Context(), prefix, clientv3.WithPrefix(), clientv3.WithCreatedNotify())
+	watch := c.Watch(t.Context(), prefix, append(opts, clientv3.WithPrefix(), clientv3.WithCreatedNotify())...)
 	select {
 	case resp := <-watch:
 		if !resp.Created {
@@ -162,6 +163,27 @@ func TestHeldInsertLongerThanFillDeadline(t *testing.T) {
 	})
 }
 
+// TestWatchFromRevisionOpenedOnHeldInsert: an insert is held open on
+// PostgreSQL and a key is written after it. A watch is then opened through the
+// other kine server from the revision of the held row. It gets nothing while
+// the insert is open, and after the commit the event of the held row and then
+// the later one, each once.
+func TestWatchFromRevisionOpenedOnHeldInsert(t *testing.T) {
+	stand := newOrderStand(t)
+	id, tx := holdInsert(t, stand.db, "/order/held")
+	if rev := put(t, stand.a, "/order/after", "v"); rev != id+1 {
+		t.Fatalf("the write after the held insert got revision %d, want %d", rev, id+1)
+	}
+
+	watch := watchPrefix(t, stand.b, "/order/", clientv3.WithRev(id))
+	watch.wantNoEvent(t, 3*time.Second, "the insert of the start revision is still open")
+	committed := time.Now()
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	watch.wantHeldThenAfter(t, id, committed)
+}
+
 // TestTakenNumberGetsFiller: a revision is taken from the sequence and has no
 // row. The event after it arrives at once and the late insert is refused.
 func TestTakenNumberGetsFiller(t *testing.T) {
@@ -186,7 +208,7 @@ func TestTakenNumberGetsFiller(t *testing.T) {
 	_, err := stand.db.ExecContext(ctx, fmt.Sprintf(insertRow, "id,", fmt.Sprintf("%d,", taken)), "/order/late")
 	var pgErr *pgconn.PgError
 	if !errors.As(err, &pgErr) || pgErr.Code != "23505" {
-		t.Errorf("the late insert at revision %d returned %v, want a unique violation: the fill row holds the number", taken, err)
+		t.Errorf("the late insert at revision %d returned %v, want a unique violation: the fill holds the number", taken, err)
 	}
 	watch.wantNoEvent(t, time.Second, "the late insert must not appear below a revision already sent")
 }
