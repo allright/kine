@@ -18,7 +18,7 @@ import (
 
 var errFill = errors.New("fill failed")
 
-// startLog starts a SQL log over db; its poll loop starts with the first watch.
+// startLog starts a SQL log over db and with it the poll loop.
 func startLog(t *testing.T, db *fakedb.DB) (*LogStructured, *sqllog.SQLLog) {
 	t.Helper()
 	ctx, cancel := context.WithCancel(t.Context())

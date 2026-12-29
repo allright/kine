@@ -72,7 +72,14 @@ func (s *SQLLog) Start(ctx context.Context) error {
 	}
 
 	s.ctx = ctx
-	return s.compactStart(s.ctx)
+	if err := s.compactStart(s.ctx); err != nil {
+		return err
+	}
+	// The poll loop starts with the log and not with the first watch: the
+	// settled revision is asked for by requests that open no watch. A poll
+	// that cannot start fails the start of the log, as a database that
+	// cannot be read does above.
+	return s.broadcaster.Start(s.startWatch)
 }
 
 func (s *SQLLog) HealthKey() bool {

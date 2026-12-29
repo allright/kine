@@ -296,9 +296,11 @@ func (l *LogStructured) Watch(ctx context.Context, revision int64) server.WatchR
 func (l *LogStructured) catchUp(ctx context.Context, revision int64) (server.EventBatch, error) {
 	// A watch without a start revision gets the events above the current
 	// revision and waits for nothing: a row that commits late below that
-	// revision is not among the events it asked for.
+	// revision is not among the events it asked for. The revision is read
+	// from the database: the poll loop, which runs since the start of the
+	// log, may not have seen the last row of another server yet.
 	if revision == 0 {
-		rev, err := l.CurrentRevision(ctx)
+		rev, err := l.log.CurrentRevision(ctx, false)
 		return server.EventBatch{CurrentRev: rev}, err
 	}
 	waiter, ordered := l.log.(server.RevisionWaiter)
