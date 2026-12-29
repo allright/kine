@@ -42,7 +42,7 @@ type DB struct {
 	compact int64
 	fills   []int64
 	queries []int64
-	current []int64
+	current func(int64) int64
 	sqlDB   *sql.DB
 }
 
@@ -120,24 +120,30 @@ func (d *DB) Queries() []int64 {
 	return slices.Clone(d.queries)
 }
 
-// OnCurrentRevision makes the next calls of CurrentRevision return the given
-// values instead of the highest revision of the table.
-func (d *DB) OnCurrentRevision(revisions ...int64) {
+// AnswerCurrentRevision makes CurrentRevision return what answer returns for
+// the highest revision of the table.
+func (d *DB) AnswerCurrentRevision(answer func(highest int64) int64) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	d.current = revisions
+	d.current = answer
 }
 
 func (d *DB) CurrentRevision(context.Context) (int64, error) {
 	d.mu.Lock()
-	defer d.mu.Unlock()
-	if len(d.current) > 0 {
-		rev := d.current[0]
-		d.current = d.current[1:]
-		return rev, nil
+	highest, answer := d.maxLocked(), d.current
+	d.mu.Unlock()
+	if answer != nil {
+		return answer(highest), nil
 	}
-	return d.maxLocked(), nil
+	return highest, nil
 }
+
+// BeginTx fails: compaction is not a part of this table.
+func (d *DB) BeginTx(context.Context, *sql.TxOptions) (server.Transaction, error) {
+	return nil, errors.New("fakedb has no transactions")
+}
+
+func (d *DB) IsTxRetry(error) bool { return false }
 
 func (d *DB) GetCompactRevision(context.Context) (int64, error) {
 	d.mu.Lock()

@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -13,6 +14,7 @@ import (
 	"github.com/k3s-io/kine/pkg/drivers"
 	"github.com/k3s-io/kine/pkg/logstructured/internal/fakedb"
 	"github.com/k3s-io/kine/pkg/server"
+	"github.com/sirupsen/logrus"
 )
 
 var errFill = errors.New("fill failed")
@@ -21,9 +23,17 @@ var errFill = errors.New("fill failed")
 // sends its batches to. The loop is stopped and awaited when the test ends.
 func startPoll(t *testing.T, db *fakedb.DB) (*SQLLog, chan server.EventBatch) {
 	t.Helper()
+	return startPollWith(t, db, drivers.Config{})
+}
+
+// startPollWith is startPoll with the compaction settings of cfg.
+func startPollWith(t *testing.T, db *fakedb.DB, cfg drivers.Config) (*SQLLog, chan server.EventBatch) {
+	t.Helper()
 	ctx, cancel := context.WithCancel(t.Context())
 	wg := &sync.WaitGroup{}
-	s := New(db, wg, &drivers.Config{PollInterval: time.Second, PollBatchSize: 500})
+	cfg.PollInterval = time.Second
+	cfg.PollBatchSize = 500
+	s := New(db, wg, &cfg)
 	s.ctx = ctx
 	events, err := s.startWatch()
 	if err != nil {
@@ -72,6 +82,19 @@ func waitSettled(t *testing.T, s *SQLLog, rev int64) <-chan error {
 	go func() { result <- waiter.WaitSettled(t.Context(), rev) }()
 	return result
 }
+
+// countStops replaces the exit of the process on a fatal log message by a counter.
+func countStops(t *testing.T) *atomic.Int32 {
+	t.Helper()
+	stops := &atomic.Int32{}
+	logger := logrus.StandardLogger()
+	exit := logger.ExitFunc
+	logger.ExitFunc = func(int) { stops.Add(1) }
+	t.Cleanup(func() { logger.ExitFunc = exit })
+	return stops
+}
+
+const checkInterval = 5 * time.Minute
 
 func wantSent(t *testing.T, got []int64, want ...int64) {
 	t.Helper()
@@ -377,7 +400,23 @@ func revisions(first, last int64) []int64 {
 // TestPollStopsWhenDatabaseRevisionWentBack: the highest revision of the
 // database is below the settled revision in two checks in a row. kine stops.
 func TestPollStopsWhenDatabaseRevisionWentBack(t *testing.T) {
-	t.Skip("TODO: not written yet")
+	synctest.Test(t, func(t *testing.T) {
+		stops := countStops(t)
+		db := fakedb.New(t)
+		db.PutRange(1, 20)
+		_, events := startPollWith(t, db, drivers.Config{CompactInterval: checkInterval})
+
+		// The database is restored from a copy that ends at revision 15.
+		db.Remove(16, 17, 18, 19, 20)
+		sentWithin(t, events, checkInterval)
+		if n := stops.Load(); n != 0 {
+			t.Fatalf("kine stopped %d times after one check, want none before the second", n)
+		}
+		sentWithin(t, events, checkInterval)
+		if n := stops.Load(); n != 1 {
+			t.Fatalf("kine stopped %d times after two checks behind the settled revision, want 1", n)
+		}
+	})
 }
 
 // TestNoStopWhenPollAdvancesDuringCheck: the poll moves on between the read
