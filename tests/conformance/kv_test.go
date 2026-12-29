@@ -85,3 +85,35 @@ func TestKeyVersionCountsWrites(t *testing.T) {
 		}
 	})
 }
+
+// Three keys are created in the order b, a, c: sorted by create revision
+// with a limit of one, the ascending range returns b and the descending
+// range returns c.
+func TestRangeSortByCreateRevision(t *testing.T) {
+	t.Skip("TODO: range sorted by create revision")
+}
+
+// Three keys are created one after another: the newest key with a create
+// revision not above that of the second key is the second key, and nothing
+// is returned for a revision below the first one.
+func TestRangeMaxCreateRevision(t *testing.T) {
+	t.Skip("TODO: range filtered by the greatest create revision")
+}
+
+// A range of three keys sorted by create revision with a limit of one
+// returns one key, more is true and the count is 3.
+func TestRangeCountWithLimit(t *testing.T) {
+	t.Skip("TODO: count and more of a sorted range")
+}
+
+// A key is deleted without any condition: the answer says one key was
+// deleted, the key is gone and a watch gets the delete event.
+func TestDeleteSingleKey(t *testing.T) {
+	t.Skip("TODO: plain delete of one key")
+}
+
+// A key that does not exist is deleted: no key is reported as deleted, and
+// there is no error.
+func TestDeleteMissingKey(t *testing.T) {
+	t.Skip("TODO: plain delete of a missing key")
+}
