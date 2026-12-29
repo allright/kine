@@ -50,6 +50,10 @@ func parseSingleKeyTxn(txn *etcdserverpb.TxnRequest) (singleKeyTxn, bool) {
 			return singleKeyTxn{}, false
 		}
 	}
+	if t.revision == 0 && t.put == nil {
+		// nothing sends it: a key that is not there is asked for to create it
+		return singleKeyTxn{}, false
+	}
 	for _, op := range txn.Failure {
 		if !isPlainRead(op.GetRequestRange()) {
 			return singleKeyTxn{}, false
@@ -86,8 +90,7 @@ func (t *singleKeyTxn) takeSuccess(op *etcdserverpb.RequestOp) bool {
 	}
 	if del := op.GetRequestDeleteRange(); del != nil {
 		t.del = del
-		// a key that is not there cannot be deleted
-		return string(del.Key) == t.key && len(del.RangeEnd) == 0 && !del.PrevKv && t.revision != 0
+		return string(del.Key) == t.key && len(del.RangeEnd) == 0 && !del.PrevKv
 	}
 	return false
 }
@@ -98,10 +101,11 @@ func isPlainRead(r *etcdserverpb.RangeRequest) bool {
 	return r != nil && r.Revision == 0 && checkRangeOptions(r) == nil
 }
 
-// holds tells whether the comparison holds for the key as it was read.
+// holds tells whether the comparison with a revision holds for the key as
+// it was read.
 func (t *singleKeyTxn) holds(kv *KeyValue) bool {
-	if kv == nil || t.revision == 0 {
-		return kv == nil && t.revision == 0
+	if kv == nil {
+		return false
 	}
 	if t.target == etcdserverpb.Compare_CREATE {
 		return kv.CreateRevision == t.revision
@@ -123,7 +127,7 @@ func (l *LimitedServer) singleKeyTxn(ctx context.Context, t singleKeyTxn) (*etcd
 		}
 	}
 	attempt := l.compareTxn
-	if t.revision == 0 && t.put != nil {
+	if t.revision == 0 {
 		attempt = l.createTxn
 	}
 	for range maxTxnAttempts {
@@ -171,6 +175,11 @@ func (l *LimitedServer) createTxn(ctx context.Context, t singleKeyTxn) (*etcdser
 		// deleted since the create: the recipe takes the key from the read
 		// of this branch without a look, an empty read is not an answer
 		return nil, errKeyChanged
+	}
+	// the client takes the create revision of its key from this answer, as
+	// it would from the answer of the create it has not seen
+	if err := l.waiter.WaitSettled(ctx, kv.CreateRevision); err != nil {
+		return nil, err
 	}
 	return l.txnResponse(ctx, t, false, rev)
 }
