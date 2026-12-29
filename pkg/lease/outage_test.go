@@ -127,3 +127,84 @@ func TestLeaseRenewedElsewhereDuringOutageGetsWholeTimeToLive(t *testing.T) {
 		}
 	})
 }
+
+// outageOverDeadline grants a lease of 60 s and has the storage down from
+// 55 s to 90.5 s. The lessor gets its first answer at 91 s, so the lease
+// has until 96 s to be renewed.
+func outageOverDeadline(ctx context.Context, t *testing.T) (lessor *Lessor, storage *outage, start time.Time, id int64) {
+	t.Helper()
+	storage = &outage{Backend: newStorage(t)}
+	lessor = New(storage)
+	lessor.jitter = 0
+	go lessor.Run(ctx)
+	synctest.Wait()
+	start = time.Now()
+	id = grant(ctx, t, lessor, 60)
+	sleepUntil(t, start, 55*time.Second)
+	storage.down.Store(true)
+	sleepUntil(t, start, 90*time.Second+500*time.Millisecond)
+	storage.down.Store(false)
+	return lessor, storage, start, id
+}
+
+// The storage was down over the end of a lease, and its holder, who could
+// not renew it meanwhile, renews it a second and a half after the storage is
+// back, as a living client does. The lease is not ended: it has its whole
+// time to live from the renewal.
+func TestLeaseRenewedAfterOutageIsKept(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx := t.Context()
+		lessor, storage, start, id := outageOverDeadline(ctx, t)
+		sleepUntil(t, start, 92*time.Second)
+		if ttl, err := lessor.Renew(ctx, id); err != nil || ttl != 60 {
+			t.Fatalf("renewal 1.5 s after the storage is back: time to live %d, error %v; want 60", ttl, err)
+		}
+		// 60 s from the renewal at 92 s
+		sleepUntil(t, start, 152*time.Second-time.Millisecond)
+		if stored(ctx, t, storage.Backend, id) == nil {
+			t.Fatal("the lease renewed after the outage is gone before 152 s")
+		}
+		sleepUntil(t, start, 152*time.Second+time.Millisecond)
+		if stored(ctx, t, storage.Backend, id) != nil {
+			t.Error("the lease is still there after 152 s")
+		}
+	})
+}
+
+// A lease nobody renews, and a second outage after the first. An outage
+// that is over before the time for a renewal is up gives no time more: the
+// lease is ended at 96 s. An outage over that moment does, once: the lease
+// could neither be ended nor renewed, and is ended 5 s after the storage
+// answers again. A dead lease lives for each outage and 5 s, no longer.
+func TestOutagesInRowDoNotKeepDeadLease(t *testing.T) {
+	cases := []struct {
+		name        string
+		down, back  time.Duration
+		wantEndedAt time.Duration
+		why         string
+	}{
+		{"second outage before the time for a renewal is up", 92500 * time.Millisecond, 93500 * time.Millisecond, 96 * time.Second, "5 s after the first outage"},
+		// asked at 101 s, the first answer after the second outage
+		{"second outage over the end of the time for a renewal", 94500 * time.Millisecond, 100500 * time.Millisecond, 106 * time.Second, "5 s after the second outage"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				ctx := t.Context()
+				_, storage, start, id := outageOverDeadline(ctx, t)
+				sleepUntil(t, start, tc.down)
+				storage.down.Store(true)
+				sleepUntil(t, start, tc.back)
+				storage.down.Store(false)
+				sleepUntil(t, start, tc.wantEndedAt-time.Millisecond)
+				if stored(ctx, t, storage.Backend, id) == nil {
+					t.Fatalf("the lease is gone before %s, %s", tc.wantEndedAt, tc.why)
+				}
+				sleepUntil(t, start, tc.wantEndedAt+time.Millisecond)
+				if stored(ctx, t, storage.Backend, id) != nil {
+					t.Errorf("the lease is still there after %s, %s", tc.wantEndedAt, tc.why)
+				}
+			})
+		})
+	}
+}

@@ -386,6 +386,20 @@ func (s *outage) List(ctx context.Context, key, end string, limit, revision int6
 	return s.Backend.List(ctx, key, end, limit, revision, keysOnly)
 }
 
+func (s *outage) Get(ctx context.Context, key string, revision int64, keysOnly bool) (int64, *server.KeyValue, error) {
+	if s.down.Load() {
+		return 0, nil, errDown
+	}
+	return s.Backend.Get(ctx, key, revision, keysOnly)
+}
+
+func (s *outage) Update(ctx context.Context, key string, value []byte, revision, lease int64) (int64, *server.KeyValue, bool, error) {
+	if s.down.Load() {
+		return 0, nil, false, errDown
+	}
+	return s.Backend.Update(ctx, key, value, revision, lease)
+}
+
 func (s *outage) Delete(ctx context.Context, key string, revision int64) (int64, *server.KeyValue, bool, error) {
 	if s.down.Load() {
 		return 0, nil, false, errDown
@@ -403,8 +417,10 @@ func (s *outage) Watch(ctx context.Context, revision int64) server.WatchResult {
 }
 
 // The storage is down for a while: the lessor does not stop. A lease whose
-// time came meanwhile is ended within a second after the storage is back,
-// and a lease granted later is followed and ended as before.
+// time came meanwhile could not be renewed either, so it is not ended when
+// the storage is back but 5 seconds after the lessor has got an answer
+// again, the time for its holder to renew it. A lease granted later is
+// followed and ended as before.
 func TestLessorOutlastsStorageOutage(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		ctx := t.Context()
@@ -424,10 +440,16 @@ func TestLessorOutlastsStorageOutage(t *testing.T) {
 		if stored(ctx, t, inner, own) == nil {
 			t.Fatal("the lease was ended while the storage was down")
 		}
+		sleepUntil(t, start, 90*time.Second+500*time.Millisecond)
 		storage.down.Store(false)
-		sleepUntil(t, start, 91*time.Second+time.Millisecond)
+		// the lessor asks at 91 s and gets an answer: 5 s from then
+		sleepUntil(t, start, 96*time.Second-time.Millisecond)
+		if stored(ctx, t, inner, own) == nil {
+			t.Fatal("the lease is gone before 96 s: it had no 5 s for a renewal after the storage was back")
+		}
+		sleepUntil(t, start, 96*time.Second+time.Millisecond)
 		if stored(ctx, t, inner, own) != nil {
-			t.Error("the lease is still there a second after the storage is back")
+			t.Error("the lease is still there after 96 s, 5 s after the storage answered again")
 		}
 
 		sleepUntil(t, start, 100*time.Second)
