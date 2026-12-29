@@ -619,7 +619,7 @@ func (s *SQLLog) poll(result chan server.EventBatch, pollStart, passEnd int64) {
 			continue
 		}
 
-		batch, _, err := RowsToEvents(rows, true, true)
+		batch, compact, err := RowsToEvents(rows, true, true)
 		waitForMore = int64(len(batch.Events)) < s.pollBatchSize
 		if err != nil {
 			logrus.Errorf("Failed to convert rows to events: %v", err)
@@ -631,6 +631,9 @@ func (s *SQLLog) poll(result chan server.EventBatch, pollStart, passEnd int64) {
 		}
 
 		if len(batch.Events) == 0 {
+			if pollRevision < passEnd {
+				pollRevision = s.passCompacted(pollRevision, passEnd)
+			}
 			continue
 		}
 
@@ -642,6 +645,11 @@ func (s *SQLLog) poll(result chan server.EventBatch, pollStart, passEnd int64) {
 
 		for _, event := range batch.Events {
 			next := rev + 1
+			// A revision at or below the compact revision is not a gap: its row may have been
+			// compacted by another server before we read it.
+			if next <= compact {
+				next = min(compact+1, event.KV.ModRevision)
+			}
 			// Ensure that we are notifying events in a sequential fashion. For example if we find row 4 before 3
 			// we don't want to notify row 4 because 3 is essentially dropped forever.
 			// A missing revision is passed only once its row is visible: the real one or the
@@ -715,6 +723,20 @@ func (s *SQLLog) poll(result chan server.EventBatch, pollStart, passEnd int64) {
 			}
 		}
 	}
+}
+
+// passCompacted is called when the initial pass finds no row above rev although
+// the row at passEnd was there when the pass started: the rest has been compacted.
+// It returns the revision the pass may go on from, which is rev unless the
+// compact revision confirms that.
+func (s *SQLLog) passCompacted(rev, passEnd int64) int64 {
+	compact, err := s.d.GetCompactRevision(s.ctx)
+	if err != nil || compact <= rev {
+		return rev
+	}
+	rev = min(compact, passEnd)
+	s.settled.advance(rev, rev >= passEnd)
+	return rev
 }
 
 // fill asks the dialect for a fill record at a missing revision, for no longer than fillTimeout.
