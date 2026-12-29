@@ -717,3 +717,52 @@ func TestTxnReadsAtItsRevision(t *testing.T) {
 		t.Errorf("the write at the revision %d has read %v, want the key as it has written it", resp.Header.Revision, read)
 	}
 }
+
+// brokenBackend fails the reads a test names: of the record of the lease,
+// or of a range of keys.
+type brokenBackend struct {
+	server.Backend
+	failRecord, failList bool
+}
+
+var errStorageDown = errors.New("storage is down")
+
+func (b *brokenBackend) Get(ctx context.Context, key string, revision int64, keysOnly bool) (int64, *server.KeyValue, error) {
+	if b.failRecord && key == server.LeaseRecordKey(sessionLease) {
+		return 0, nil, errStorageDown
+	}
+	return b.Backend.Get(ctx, key, revision, keysOnly)
+}
+
+func (b *brokenBackend) List(ctx context.Context, key, end string, limit, revision int64, keysOnly bool) (int64, []*server.KeyValue, error) {
+	if b.failList {
+		return 0, nil, errStorageDown
+	}
+	return b.Backend.List(ctx, key, end, limit, revision, keysOnly)
+}
+
+// An acquire has created its key and the storage fails before the answer
+// is whole: at the read of the record of the lease, or at the read of the
+// queue. The client gets the error of the storage, and the key is deleted
+// again: the client does not know that it stands in the queue.
+func TestCreateIsUndoneWhenItCannotBeAnswered(t *testing.T) {
+	cases := map[string]brokenBackend{
+		"the read of the lease record fails": {failRecord: true},
+		"the read of the queue fails":        {failList: true},
+	}
+	for name, broken := range cases {
+		t.Run(name, func(t *testing.T) {
+			storage := memoryBackend(t)
+			broken.Backend = storage
+			kv := server.New(ordered(&broken, &settledStub{}), &askedLessor{exists: true}, "", 0, "")
+
+			resp, err := kv.Txn(t.Context(), acquireTxn(lockKey, sessionLease))
+			if !errors.Is(err, errStorageDown) {
+				t.Errorf("answer %v, error %v; want the error of the storage", resp, err)
+			}
+			if left := stored(t, storage, lockKey); left != nil {
+				t.Errorf("the key of the acquire is left as %+v, want it deleted", left)
+			}
+		})
+	}
+}
