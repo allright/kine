@@ -78,11 +78,27 @@ func (l *Lessor) follow(ctx context.Context) error {
 }
 
 // readAll makes what the lessor knows the same as the leases in the
-// storage, and returns the revision they were read at.
+// storage, and returns the revision up to which it has them all: the watch
+// goes on from the next one.
+//
+// On a storage shared by several kine a row gets its revision before it is
+// committed, so a list at the revision M may lack a row below M that shows
+// up later. No such row is below the settled revision S, and S is taken
+// before the list. So the list has every lease written up to S, and the
+// watch from S+1 brings every write after S: none is lost in between. The
+// writes from S+1 to M come twice, by the list and by the watch; a write the
+// lessor knows changes nothing.
 func (l *Lessor) readAll(ctx context.Context) (int64, error) {
+	settled, isSettled, err := l.settledRevision(ctx)
+	if err != nil {
+		return 0, err
+	}
 	revision, records, err := l.list(ctx)
 	if err != nil {
 		return 0, err
+	}
+	if isSettled {
+		revision = min(revision, settled)
 	}
 	listed := make(map[int64]struct{}, len(records))
 	for _, record := range records {
@@ -94,9 +110,20 @@ func (l *Lessor) readAll(ctx context.Context) (int64, error) {
 	return revision, nil
 }
 
+// settledRevision returns the settled revision of a storage that has one.
+// A storage without it shows every row as soon as the row has its revision.
+func (l *Lessor) settledRevision(ctx context.Context) (settled int64, ok bool, err error) {
+	waiter, ok := l.storage.(server.RevisionWaiter)
+	if !ok {
+		return 0, false, nil
+	}
+	settled, err = waiter.SettledRevision(ctx)
+	return settled, true, err
+}
+
 // forgetMissing drops the leases that were not in the list of the storage.
-// A lease the lessor has seen written after the revision of the list stays:
-// the list could not have it.
+// A lease the lessor has seen written after the revision, up to which the
+// list is sure to have everything, stays.
 func (l *Lessor) forgetMissing(listed map[int64]struct{}, revision int64) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
