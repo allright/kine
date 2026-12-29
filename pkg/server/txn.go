@@ -151,9 +151,14 @@ func (l *LimitedServer) createTxn(ctx context.Context, t singleKeyTxn) (*etcdser
 	if err != ErrKeyExists {
 		return nil, err
 	}
-	rev, _, err = l.backend.Get(ctx, t.key, 0, true)
+	rev, kv, err := l.backend.Get(ctx, t.key, 0, true)
 	if err != nil {
 		return nil, err
+	}
+	if kv == nil {
+		// deleted since the create: the recipe takes the key from the read
+		// of this branch without a look, an empty read is not an answer
+		return nil, errKeyChanged
 	}
 	return l.txnResponse(ctx, t, false, rev)
 }
