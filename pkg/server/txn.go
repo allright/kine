@@ -3,7 +3,9 @@ package server
 import (
 	"context"
 	"errors"
+	"time"
 
+	"github.com/sirupsen/logrus"
 	"go.etcd.io/etcd/api/v3/etcdserverpb"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -13,6 +15,9 @@ import (
 // maxTxnAttempts bounds how often a transaction is worked out anew when
 // its key is written by others between its steps.
 const maxTxnAttempts = 5
+
+// undoTimeout bounds the delete of a key whose transaction is not answered.
+const undoTimeout = 2 * time.Second
 
 // errKeyChanged says that the key was written between two steps of a
 // transaction: the transaction has to be worked out anew.
@@ -160,6 +165,7 @@ func (l *LimitedServer) createTxn(ctx context.Context, t singleKeyTxn) (*etcdser
 		// appear: a rival whose key commits late with a lower revision
 		// would otherwise not be in the read of this answer.
 		if err := l.waiter.WaitSettled(ctx, rev); err != nil {
+			l.undoCreate(ctx, t.key, rev)
 			return nil, err
 		}
 		return l.txnResponse(ctx, t, true, rev)
@@ -182,6 +188,19 @@ func (l *LimitedServer) createTxn(ctx context.Context, t singleKeyTxn) (*etcdser
 		return nil, err
 	}
 	return l.txnResponse(ctx, t, false, rev)
+}
+
+// undoCreate deletes the key a transaction has created and gives no answer
+// about: the client does not know its place in the queue, and the key would
+// stand in the way of the others. The client is gone or out of time, so the
+// delete has a time of its own. A key that is not deleted goes with its
+// lease.
+func (l *LimitedServer) undoCreate(ctx context.Context, key string, rev int64) {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), undoTimeout)
+	defer cancel()
+	if _, _, deleted, err := l.backend.Delete(ctx, key, rev); err != nil || !deleted {
+		logrus.Warnf("key %s created at revision %d by a transaction that was not answered is left to its lease: deleted=%v, err=%v", key, rev, deleted, err)
+	}
 }
 
 // compareTxn runs a transaction that reads its key, compares it and writes
