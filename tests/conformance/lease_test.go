@@ -202,3 +202,34 @@ func TestGrantWithIDRejectedOnKine(t *testing.T) {
 		}
 	})
 }
+
+// Only on kine: a key written under a lease number below 1<<30 that nobody
+// granted lives that many seconds from its write, the way every key with a
+// time to live did before kine kept leases. etcd refuses such a write, so
+// the test is skipped there.
+func TestLegacyLeaseKeyExpiresOnKine(t *testing.T) {
+	if currentTarget(t) == targetEtcd {
+		t.Skip("etcd refuses a write under a lease that was not granted")
+	}
+	conform(t, func(t testing.TB, c *clientv3.Client) {
+		const key = "/registry/events/default/web.1"
+		const seconds = 2
+		ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+		defer cancel()
+
+		beforeWrite := time.Now()
+		written := putUnderLease(ctx, t, c, key, 0, seconds)
+		if lease := get(t, c, key).Lease; lease != seconds {
+			t.Errorf("key is under the lease %d, want %d", lease, seconds)
+		}
+
+		events := watchEvents{watch: c.Watch(ctx, key, clientv3.WithRev(written+1))}
+		event := events.next(t, leaseExpiryTimeout)
+		if event.Type != clientv3.EventTypeDelete || string(event.Kv.Key) != key {
+			t.Fatalf("event = %s of %s, want DELETE of %s", event.Type, event.Kv.Key, key)
+		}
+		if lived := time.Since(beforeWrite); lived < seconds*time.Second {
+			t.Errorf("key lived %s, want at least %d seconds", lived, seconds)
+		}
+	})
+}
