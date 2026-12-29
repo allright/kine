@@ -28,6 +28,10 @@ const minCompactBatchSize = 100
 // a hung connection is given up and a row that appeared meanwhile is seen.
 const fillTimeout = 2 * time.Second
 
+// rollbackCheckInterval is how often the highest revision of the database is
+// compared with the settled revision.
+const rollbackCheckInterval = 5 * time.Second
+
 type SQLLog struct {
 	sync.RWMutex
 
@@ -155,7 +159,6 @@ func (s *SQLLog) compactor(interval time.Duration) {
 	defer t.Stop()
 	compactRev, _ := s.CompactRevision(s.ctx)
 	targetCompactRev, _ := s.CurrentRevision(s.ctx, true)
-	behind := 0
 
 	for {
 		select {
@@ -163,32 +166,57 @@ func (s *SQLLog) compactor(interval time.Duration) {
 			return
 		case <-t.C:
 		}
-		if !s.databaseWentBack() {
-			behind = 0
-		} else if behind++; behind > 1 {
-			// Watchers have seen revisions the database no longer has; the rows written from now on
-			// would reuse them, and the events of those rows would never be sent.
-			logrus.Fatalf("Database revision is behind the revision %d already sent to watchers: the database was rolled back", s.settled.current())
-		}
 		compactRev, targetCompactRev = s.compactIter(compactRev, targetCompactRev)
 	}
 }
 
-// databaseWentBack reports whether the highest revision of the database is below
-// the settled revision. The settled revision is read first: the poll loop moves
-// on while the database answers, and read second it would be ahead of the answer
-// on a healthy database. A single true may still be a lagging answer; the caller
-// acts on two in a row.
-func (s *SQLLog) databaseWentBack() bool {
-	settled := s.settled.current()
+// watchForRollback stops kine when the revisions of the database went back,
+// as after a switch to a copy that lags behind. Watchers have then seen
+// revisions the database no longer has; the rows written from now on would
+// reuse them, and the events of those rows would never be sent.
+// It does not depend on compaction, which may be off. A database found behind
+// is asked again one poll interval later and kine stops on the second answer:
+// later the database would have caught up and the loss gone unnoticed.
+func (s *SQLLog) watchForRollback() {
+	defer s.wg.Done()
+	t := time.NewTicker(rollbackCheckInterval)
+	defer t.Stop()
+
+	for {
+		select {
+		case <-s.ctx.Done():
+			return
+		case <-t.C:
+		}
+		if _, _, behind := s.databaseWentBack(); !behind {
+			continue
+		}
+		select {
+		case <-s.ctx.Done():
+			return
+		case <-time.After(s.pollInterval):
+		}
+		if current, settled, behind := s.databaseWentBack(); behind {
+			logrus.Fatalf("Database revision %d is behind the revision %d already sent to watchers: the database was rolled back", current, settled)
+		}
+	}
+}
+
+// databaseWentBack reports whether current, the highest revision of the
+// database, is below the settled revision. The settled revision is read first:
+// the poll loop moves on while the database answers, and read second it would
+// be ahead of the answer on a healthy database. A single true may still be a
+// lagging answer; the caller acts on two in a row.
+func (s *SQLLog) databaseWentBack() (current, settled int64, behind bool) {
+	settled = s.settled.current()
 	current, err := s.d.CurrentRevision(s.ctx)
 	if err != nil || current >= settled {
-		return false
+		return current, settled, false
 	}
 	// With nothing kept back from compaction the last rows of the log may be
 	// compacted away; a rolled back database has its old compact revision too.
 	compact, err := s.d.GetCompactRevision(s.ctx)
-	return err == nil && compact < settled
+	return current, settled, err == nil && compact < settled
 }
 
 func (s *SQLLog) compactIter(compactRev, targetCompactRev int64) (int64, int64) {
@@ -590,8 +618,9 @@ func (s *SQLLog) startWatch() (chan server.EventBatch, error) {
 	s.settled.advance(compactRev, compactRev >= pollStart)
 
 	c := make(chan server.EventBatch)
-	s.wg.Add(1)
+	s.wg.Add(2)
 	go s.poll(c, compactRev, pollStart)
+	go s.watchForRollback()
 	return c, nil
 }
 
