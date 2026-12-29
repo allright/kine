@@ -33,6 +33,14 @@ const renewAttempts = 5
 // renewals get ahead of it.
 const revokeAttempts = 5
 
+// maxLeases is how many live leases the lessor knows of before it refuses
+// to grant another one: every lease is a record in the storage and a timer
+// in every kine.
+const maxLeases = 10_000
+
+// errTooManyLeases is returned by Grant at the limit of live leases.
+var errTooManyLeases = status.Error(codes.ResourceExhausted, "etcdserver: too many leases")
+
 // errNoFreeID is returned by Grant when every number it tried is taken.
 var errNoFreeID = status.Error(codes.Unavailable, "etcdserver: no free lease ID found")
 
@@ -64,6 +72,8 @@ type Lessor struct {
 	// jitter is the part of the grace period drawn at the start, so that
 	// the other lessors do not all try at one moment.
 	jitter time.Duration
+	// limit is how many live leases there may be.
+	limit int
 }
 
 // New returns a Lessor that keeps its leases in the storage. It ends no
@@ -75,6 +85,7 @@ func New(storage server.Backend) *Lessor {
 		leases:  map[int64]*lease{},
 		granted: map[int64]struct{}{},
 		jitter:  rand.N(maxJitter),
+		limit:   maxLeases,
 		wake:    make(chan struct{}, 1),
 	}
 }
@@ -92,6 +103,9 @@ func (l *Lessor) Grant(ctx context.Context, ttl int64) (int64, error) {
 	if ttl < 1 || ttl > maxTTL {
 		return 0, server.ErrLeaseTTLTooLarge
 	}
+	if l.atLimit() {
+		return 0, errTooManyLeases
+	}
 	for range grantAttempts {
 		id := l.newID()
 		// the record is under no lease: the key expiry would delete it otherwise
@@ -107,6 +121,15 @@ func (l *Lessor) Grant(ctx context.Context, ttl int64) (int64, error) {
 		return id, nil
 	}
 	return 0, errNoFreeID
+}
+
+// atLimit tells whether the lessor knows of as many live leases as there
+// may be. It counts what it has seen: leases another kine has granted a
+// moment ago are not in the count yet.
+func (l *Lessor) atLimit() bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return len(l.leases) >= l.limit
 }
 
 func (l *Lessor) Renew(ctx context.Context, id int64) (int64, error) {
