@@ -41,3 +41,23 @@ A test in this table is skipped on etcd: what it checks is a decision of kine, a
 |------|------|------|
 | `TestLegacyLeaseKeyExpiresOnKine` | a key cannot be written under a lease that was not granted | a lease number below 2^30 that was not granted is the time to live of the key, in seconds, as it was before kine kept leases |
 | `TestGrantWithIDRejectedOnKine` | a grant may ask for a lease number of its own | kine chooses the number: such a grant is refused with `InvalidArgument` |
+
+## Refusals and differences without a conformance test
+
+What kine refuses on purpose or answers in its own way. The tests of kine itself (`pkg/server`) pin the entries marked with a test; the others are only written down here.
+
+| Request | etcd | kine | Test |
+|---------|------|------|------|
+| `DeleteRange` with `RangeEnd` | deletes the range | `Unimplemented`; one key at a time only | `TestDeleteRangeOfKeysRefused` |
+| `DeleteRange` of a key that is written during each of 10 attempts | deletes the key | `Unavailable` | `TestDeleteRangeEndlessContention` |
+| `Range` sorted or filtered by create revision over more than 10000 keys | returns the keys | `ResourceExhausted` | `TestListSortedRefusesHugeRange` |
+| `Range` sorted or filtered by create revision over all keys at an earlier revision | returns the keys | `Unimplemented` | `TestListSortedRefusesAllKeysAtRevision` |
+| `Range` over all keys at an earlier revision, not sorted | returns the keys | no keys and count 0 on the SQL backends | |
+| `Range` over all keys | only the keys of clients | on the SQL backends also the row kine keeps its compact revision in; it is a part of the count | |
+| `Range` over all keys with a limit | at most `limit` keys | the SQL backends ignore the limit: all keys but the last one; the key expiry relies on it for its first page | |
+| `Range` sorted by key, version, mod revision or value | sorts | `Unimplemented` | `TestRangeUnsupportedSortStillRejected` |
+| `Range` with `MinCreateRevision`, `MinModRevision`, `MaxModRevision` or `Serializable` | filters, or reads without consensus | `Unimplemented` | `TestRangeUnsupportedSortStillRejected` |
+| `Range` with the sort target create revision, no sort order and a limit | sorts only the first limit + 1 keys by name | sorts the whole range | |
+| `Alarm` with `ACTIVATE` | raises the alarm | refused; there are no alarms | `TestAlarmActivateRejected` |
+| `MemberUpdate`, `MemberList` | members have numbers of their own, peer addresses are stored | one member with the number 0; peer addresses are kept in memory until a restart, by each kine for itself | `TestMemberUpdateIsReturnedByMemberList` |
+| `MemberUpdate` with peer addresses that are not URLs, or none | the server takes them, its client checks them | `InvalidArgument` | `TestMemberUpdateBadPeerURLs` |
