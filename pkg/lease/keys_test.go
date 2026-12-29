@@ -123,3 +123,57 @@ func TestKeyPutAfterLeaseDeathIsRemoved(t *testing.T) {
 		}
 	})
 }
+
+// rewrittenBeforeDelete is a storage where a key is written again, under no
+// lease, just before the lessor reads the record of a lease: after the
+// lessor has seen the key under the lease, before it deletes the key.
+type rewrittenBeforeDelete struct {
+	server.Backend
+	t   *testing.T
+	key string
+}
+
+func (s *rewrittenBeforeDelete) Get(ctx context.Context, key string, revision int64, keysOnly bool) (int64, *server.KeyValue, error) {
+	if strings.HasPrefix(key, recordPrefix) && s.key != "" {
+		rewritten := s.key
+		s.key = ""
+		_, kv, err := s.Backend.Get(ctx, rewritten, 0, false)
+		if err != nil || kv == nil {
+			s.t.Errorf("reading %s to write it again: %v, %v", rewritten, kv, err)
+		} else if _, _, updated, err := s.Backend.Update(ctx, rewritten, []byte("kept"), kv.ModRevision, 0); err != nil || !updated {
+			s.t.Errorf("writing %s again: updated %v, error %v", rewritten, updated, err)
+		}
+	}
+	return s.Backend.Get(ctx, key, revision, keysOnly)
+}
+
+// A key seen under an ended lease is written again, under no lease, before
+// the lessor gets to delete it. The delete asks for the revision the key
+// had under the lease: it does not go through and the key stays, also after
+// the next reconcile.
+func TestDeleteIsConditionalOnRevision(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx := t.Context()
+		inner := newStorage(t)
+		const key = "/locks/moved"
+		storage := &rewrittenBeforeDelete{Backend: inner, t: t}
+		lessor := New(storage)
+		go lessor.Run(ctx)
+		synctest.Wait()
+
+		// a number no lease has: the key is an orphan when its event comes
+		storage.key = key
+		putUnder(ctx, t, inner, key, server.FirstLeaseID+7)
+		synctest.Wait()
+		time.Sleep(reconcileInterval + time.Second)
+		synctest.Wait()
+
+		kv := keyStored(ctx, t, inner, key)
+		if kv == nil {
+			t.Fatal("key written again under no lease was deleted for the lease it was under before")
+		}
+		if string(kv.Value) != "kept" || kv.Lease != 0 {
+			t.Errorf("key is %q under the lease %d, want %q under no lease", kv.Value, kv.Lease, "kept")
+		}
+	})
+}
