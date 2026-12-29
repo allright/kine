@@ -273,3 +273,66 @@ func TestTxnRetriesWhenKeyChangesUnderneath(t *testing.T) {
 		}
 	})
 }
+
+// vanishingBackend shows a key of somebody else to a create and deletes
+// it right after the create was refused, as many times as it is told.
+type vanishingBackend struct {
+	server.Backend
+	times   int
+	creates int
+}
+
+func (b *vanishingBackend) Create(ctx context.Context, key string, value []byte, lease int64) (int64, error) {
+	b.creates++
+	if b.times == 0 {
+		return b.Backend.Create(ctx, key, value, lease)
+	}
+	b.times--
+	if _, err := b.Backend.Create(ctx, key, []byte("other"), 0); err != nil {
+		return 0, err
+	}
+	rev, err := b.Backend.Create(ctx, key, value, lease)
+	if _, _, _, delErr := b.Backend.Delete(ctx, key, 0); delErr != nil {
+		return 0, delErr
+	}
+	return rev, err
+}
+
+// The acquire of a mutex finds its key there, and the key is deleted before
+// the transaction reads it. The client of the recipe takes the first key of
+// that read without a look, so the answer is never a failed comparison with
+// an empty read: the transaction is worked out anew and creates the key.
+// When that happens at each of 5 attempts, the answer is Unavailable.
+func TestTxnElseBranchNeverEmpty(t *testing.T) {
+	for _, times := range []int{1, 4} {
+		storage := memoryBackend(t)
+		backend := &vanishingBackend{Backend: storage, times: times}
+		kv := server.New(backend, &askedLessor{exists: true}, "", 0, "")
+
+		resp, err := kv.Txn(t.Context(), acquireTxn(lockKey, sessionLease))
+		if err != nil {
+			t.Fatalf("the key vanished %d times: %v", times, err)
+		}
+		if !resp.Succeeded || len(resp.Responses) != 2 {
+			t.Fatalf("the key vanished %d times: succeeded %v with answers %v, want a success with two answers", times, resp.Succeeded, resp.Responses)
+		}
+		left := stored(t, storage, lockKey)
+		if left == nil || left.Lease != sessionLease || left.CreateRevision != resp.Header.Revision {
+			t.Errorf("the key vanished %d times: the key is left as %+v, want it under the lease of the session with the create revision %d", times, left, resp.Header.Revision)
+		}
+		if backend.creates != times+1 {
+			t.Errorf("the key vanished %d times: %d creates were tried, want %d", times, backend.creates, times+1)
+		}
+	}
+
+	storage := memoryBackend(t)
+	backend := &vanishingBackend{Backend: storage, times: 100}
+	kv := server.New(backend, &askedLessor{exists: true}, "", 0, "")
+	resp, err := kv.Txn(t.Context(), acquireTxn(lockKey, sessionLease))
+	if status.Code(err) != codes.Unavailable {
+		t.Errorf("the key vanished at every attempt: answer %v, error %v; want the code Unavailable", resp, err)
+	}
+	if backend.creates != 5 {
+		t.Errorf("the key vanished at every attempt: %d creates were tried, want 5", backend.creates)
+	}
+}
