@@ -29,6 +29,18 @@ func (b *Broadcaster) Watch(ctx context.Context, connect ConnectFunc) <-chan ser
 	return eventCh
 }
 
+// Start connects the broadcaster to its source before anyone subscribes.
+// It does nothing when the source is connected already.
+func (b *Broadcaster) Start(connect ConnectFunc) error {
+	b.Lock()
+	defer b.Unlock()
+
+	if b.running {
+		return nil
+	}
+	return b.start(connect)
+}
+
 func (b *Broadcaster) subscribe(ctx context.Context, connect ConnectFunc) (<-chan server.EventBatch, error) {
 	b.Lock()
 	defer b.Unlock()
