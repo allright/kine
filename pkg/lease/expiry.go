@@ -12,6 +12,16 @@ import (
 // before it asks again.
 const retryInterval = time.Second
 
+// requestTimeout is how long the lessor waits for the answer of the storage
+// to one request. A storage that does not answer at all must not stop the
+// lessor: the request is given up and sent again.
+const requestTimeout = 10 * time.Second
+
+// withDeadline returns the context of one request to the storage.
+func withDeadline(ctx context.Context) (context.Context, context.CancelFunc) {
+	return context.WithTimeout(ctx, requestTimeout)
+}
+
 // The grace period is how much longer than its time to live a lessor leaves
 // a lease that another lessor has granted: the granter ends it first, the
 // others only when the granter does not. It is a tenth of the time to live
@@ -173,7 +183,9 @@ func (l *Lessor) takeDue() (expired []expiring, wait time.Duration, queued bool)
 // with the record still at that revision is tried again: nobody has renewed
 // the lease.
 func (l *Lessor) end(ctx context.Context, e expiring) {
-	revision, record, ended, err := l.storage.Delete(ctx, recordKey(e.id), e.revision)
+	request, cancel := withDeadline(ctx)
+	revision, record, ended, err := l.storage.Delete(request, recordKey(e.id), e.revision)
+	cancel()
 	if err != nil {
 		if ctx.Err() == nil {
 			logrus.Warnf("Lease %d was not ended, next try in %s: %v", e.id, retryInterval, err)
