@@ -47,7 +47,7 @@ func isDelete(txn *etcdserverpb.TxnRequest) (int64, []string, bool, bool, bool) 
 // DeleteRange deletes a single key without any condition.
 func (l *LimitedServer) DeleteRange(ctx context.Context, r *etcdserverpb.DeleteRangeRequest) (*etcdserverpb.DeleteRangeResponse, error) {
 	for {
-		resp, err := l.deleteSingle(ctx, string(r.Key), 0, false, true)
+		resp, err := l.deleteSingle(ctx, string(r.Key), 0, r.PrevKv, true)
 		if err != nil {
 			return nil, err
 		}
