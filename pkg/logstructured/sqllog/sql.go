@@ -601,6 +601,7 @@ func (s *SQLLog) poll(result chan server.EventBatch, pollStart, passEnd int64) {
 
 	defer func() {
 		wait.Stop()
+		s.settled.stop()
 		close(result)
 		if stmt != nil {
 			stmt.Close()

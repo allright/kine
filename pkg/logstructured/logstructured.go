@@ -321,6 +321,24 @@ func (l *LogStructured) catchUp(ctx context.Context, revision int64) (server.Eve
 	return batch, err
 }
 
+// WaitSettled returns when the log has sent the events of every revision up to
+// rev. A log that does not keep a settled revision is not waited for.
+func (l *LogStructured) WaitSettled(ctx context.Context, rev int64) error {
+	if waiter, ok := l.log.(server.RevisionWaiter); ok {
+		return waiter.WaitSettled(ctx, rev)
+	}
+	return nil
+}
+
+// SettledRevision returns the settled revision of the log, or the current
+// revision of a log that does not keep one.
+func (l *LogStructured) SettledRevision(ctx context.Context) (int64, error) {
+	if waiter, ok := l.log.(server.RevisionWaiter); ok {
+		return waiter.SettledRevision(ctx)
+	}
+	return l.CurrentRevision(ctx)
+}
+
 func (l *LogStructured) DbSize(ctx context.Context) (int64, error) {
 	return l.log.DbSize(ctx)
 }

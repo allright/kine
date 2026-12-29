@@ -2,8 +2,11 @@ package sqllog
 
 import (
 	"context"
+	"errors"
 	"sync"
 )
+
+var errPollNotRunning = errors.New("the poll loop of the log is not running")
 
 // settledRevision is the place the poll loop has reached: every revision up to
 // it has been seen as a row, as a fill record or as compacted, and its event
@@ -13,15 +16,24 @@ type settledRevision struct {
 	mu      sync.Mutex
 	rev     int64
 	ready   bool
+	running bool
 	changed chan struct{}
 }
 
 // advance raises the revision, never lowers it, and wakes the waiters.
 func (s *settledRevision) advance(rev int64, ready bool) {
+	s.set(max(rev, s.current()), ready, true)
+}
+
+// stop is called when the poll loop ends: the next one reads the log anew.
+func (s *settledRevision) stop() {
+	s.set(s.current(), false, false)
+}
+
+func (s *settledRevision) set(rev int64, ready, running bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.rev = max(s.rev, rev)
-	s.ready = ready
+	s.rev, s.ready, s.running = rev, ready, running
 	if s.changed != nil {
 		close(s.changed)
 		s.changed = nil
@@ -32,6 +44,12 @@ func (s *settledRevision) current() int64 {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.rev
+}
+
+func (s *settledRevision) isRunning() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.running
 }
 
 // wait returns the revision once it is ready and has reached rev.
@@ -66,5 +84,8 @@ func (s *SQLLog) WaitSettled(ctx context.Context, rev int64) error {
 // SettledRevision returns the revision the poll loop has reached, once it has
 // read the log that was there when it started.
 func (s *SQLLog) SettledRevision(ctx context.Context) (int64, error) {
+	if !s.settled.isRunning() {
+		return 0, errPollNotRunning
+	}
 	return s.settled.wait(ctx, 0)
 }
