@@ -39,6 +39,10 @@ const (
 // compared with the settled revision.
 const rollbackCheckInterval = 5 * time.Second
 
+// rollbackCheckTimeout is how long one look of that check waits for the two
+// answers of the database.
+const rollbackCheckTimeout = 5 * time.Second
+
 type SQLLog struct {
 	sync.RWMutex
 
@@ -233,14 +237,17 @@ func (s *SQLLog) lookAgain() (current, settled int64, behind, stopped bool) {
 // lagging answer; the caller acts on two in a row. With an error the
 // database has not answered, and behind is false.
 func (s *SQLLog) databaseWentBack() (current, settled int64, behind bool, err error) {
+	// A database that does not answer at all must not stop the check.
+	ctx, cancel := context.WithTimeout(s.ctx, rollbackCheckTimeout)
+	defer cancel()
 	settled = s.settled.current()
-	current, err = s.d.CurrentRevision(s.ctx)
+	current, err = s.d.CurrentRevision(ctx)
 	if err != nil || current >= settled {
 		return current, settled, false, err
 	}
 	// With nothing kept back from compaction the last rows of the log may be
 	// compacted away; a rolled back database has its old compact revision too.
-	compact, err := s.d.GetCompactRevision(s.ctx)
+	compact, err := s.d.GetCompactRevision(ctx)
 	return current, settled, err == nil && compact < settled, err
 }
 
