@@ -665,6 +665,10 @@ func (s *SQLLog) poll(result chan server.EventBatch, pollStart, passEnd int64) {
 				}
 			case <-wait.C:
 			}
+		} else if s.ctx.Err() != nil {
+			// Without the wait above nothing else looks at the context: the
+			// queries of a stopped log fail and the loop would go round.
+			return
 		}
 
 		if stmt == nil {
