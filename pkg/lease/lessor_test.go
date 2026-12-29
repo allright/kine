@@ -500,7 +500,25 @@ func TestRevokeDuringOutageReturnsError(t *testing.T) {
 // The lease number 60, below 1<<30: Renew answers with a time to live of 0,
 // Revoke with ErrLeaseNotFound, and the storage gets no request.
 func TestLegacyIDIsNotRenewedOrRevoked(t *testing.T) {
-	t.Skip("TODO: not written yet")
+	// with 60 go the other numbers the lessor never gives out
+	for _, id := range []int64{60, 1, 1<<30 - 1, 0, -1} {
+		t.Run(fmt.Sprint(id), func(t *testing.T) {
+			ctx := t.Context()
+			// any request would fail, and is counted
+			storage := &failingStorage{Backend: newStorage(t), err: errors.New("storage must not be asked")}
+			lessor := New(storage)
+
+			if ttl, err := lessor.Renew(ctx, id); err != nil || ttl != 0 {
+				t.Errorf("renew: time to live %d, error %v, want 0 and no error", ttl, err)
+			}
+			if err := lessor.Revoke(ctx, id); !errors.Is(err, server.ErrLeaseNotFound) {
+				t.Errorf("revoke: error %v, want %v", err, server.ErrLeaseNotFound)
+			}
+			if storage.requests != 0 {
+				t.Errorf("%d requests to the storage, want none", storage.requests)
+			}
+		})
+	}
 }
 
 // With 10 000 live leases a grant fails with ResourceExhausted.
