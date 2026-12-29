@@ -578,3 +578,58 @@ func TestRevokeFreesPlaceAtOnce(t *testing.T) {
 		t.Errorf("grant after the revoke of the only lease: %v", err)
 	}
 }
+
+// countedReads is a storage that counts the reads of single keys, and fails
+// them when told to.
+type countedReads struct {
+	server.Backend
+	reads int
+	down  bool
+}
+
+func (s *countedReads) Get(ctx context.Context, key string, revision int64, keysOnly bool) (int64, *server.KeyValue, error) {
+	s.reads++
+	if s.down {
+		return 0, nil, errDown
+	}
+	return s.Backend.Get(ctx, key, revision, keysOnly)
+}
+
+// Exists answers by the memory of the lessor, and reads the storage once
+// for a lease that is not there: a lease found is remembered, a number of
+// the old kind is no lease and is not asked about.
+func TestExists(t *testing.T) {
+	ctx := t.Context()
+	inner := newStorage(t)
+	storage := &countedReads{Backend: inner}
+	lessor := New(storage)
+	own := grant(ctx, t, lessor, 60)
+	foreign := grant(ctx, t, New(inner), 60)
+
+	steps := []struct {
+		name      string
+		id        int64
+		down      bool
+		want      bool
+		wantErr   error
+		wantReads int
+	}{
+		{name: "a lease of this lessor, by the memory", id: own, want: true, wantReads: 0},
+		{name: "a lease of another lessor, by one read", id: foreign, want: true, wantReads: 1},
+		{name: "the same lease again, by the memory", id: foreign, want: true, wantReads: 1},
+		{name: "a number nobody has granted, by one read", id: server.FirstLeaseID + 7, want: false, wantReads: 2},
+		{name: "a number of the old kind, not asked about", id: 60, want: false, wantReads: 2},
+		{name: "a lease in the memory while the storage is down", id: own, down: true, want: true, wantReads: 2},
+		{name: "an unknown number while the storage is down", id: server.FirstLeaseID + 7, down: true, wantErr: errDown, wantReads: 3},
+	}
+	for _, step := range steps {
+		storage.down = step.down
+		got, err := lessor.Exists(ctx, step.id)
+		if got != step.want || !errors.Is(err, step.wantErr) {
+			t.Errorf("%s: Exists(%d) = %v, %v, want %v, %v", step.name, step.id, got, err, step.want, step.wantErr)
+		}
+		if storage.reads != step.wantReads {
+			t.Errorf("%s: %d reads of the storage so far, want %d", step.name, storage.reads, step.wantReads)
+		}
+	}
+}
