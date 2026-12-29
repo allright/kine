@@ -21,7 +21,8 @@ KINE_CONFORMANCE_DSN='postgres://postgres:pw@127.0.0.1:<port>/postgres?sslmode=d
 - `-count=1` on PostgreSQL: the server is not a part of what `go test` caches a result by.
 - Every test gets its own server; on PostgreSQL every test gets its own database, so point `KINE_CONFORMANCE_DSN` at a throw-away server.
 - Add `-v` to see the known differences: they are reported as skipped tests with the reason.
-- The tests of two kine on one database (`twokine_test.go`, `twokine_pages_test.go`) run on the `kine-postgres` target only and are skipped on the others.
+- The tests of two kine on one database (`twokine_test.go`, `twokine_pages_test.go`, `order_test.go`, `lockorder_test.go`) run on the `kine-postgres` target only and are skipped on the others.
+- `lockorder_test.go` holds a row of the log back by a trigger and an advisory lock in the database of the test, and puts a link that can be made slow between the second kine and PostgreSQL.
 
 ## Known differences from etcd
 
@@ -39,6 +40,7 @@ A test in this table is skipped on etcd: what it checks is a decision of kine, a
 | Test | etcd | kine |
 |------|------|------|
 | `TestLegacyLeaseKeyExpiresOnKine` | a key cannot be written under a lease that was not granted | a lease number below 2^30 that was not granted is the time to live of the key, in seconds, as it was before kine kept leases |
+| `TestTxnUnsupportedStillRejected` | runs a transaction of any shape | a transaction that is neither one of kube-apiserver nor one of a single key is refused with `InvalidArgument`: two comparisons, a write of another key, a write where the comparison fails |
 | `TestGrantWithIDRejectedOnKine` | a grant may ask for a lease number of its own | kine chooses the number: such a grant is refused with `InvalidArgument` |
 
 ## Refusals and differences without a conformance test
@@ -61,6 +63,12 @@ What kine refuses on purpose or answers in its own way. The tests of kine itself
 | `Range` sorted by key, version, mod revision or value | sorts | `Unimplemented` | `TestRangeUnsupportedSortStillRejected` |
 | `Range` with `MinCreateRevision`, `MinModRevision`, `MaxModRevision` or `Serializable` | filters, or reads without consensus | `Unimplemented` | `TestRangeUnsupportedSortStillRejected` |
 | `Range` with the sort target create revision, no sort order and a limit | sorts only the first limit + 1 keys by name | sorts the whole range | |
+| `Txn` of one key: one comparison for equality of the create or mod revision, at most one put or delete of that key where it holds, reads | runs any transaction | run as a whole; the reads are answered at the revision of the write, or at the one the key was read at where the comparison fails | `TestParseSingleKeyTxn` |
+| `Txn` that creates its key, the acquire of a mutex or the campaign of an election | answers when the write is applied | answers when no row with a lower revision can still appear, at the latest at the deadline of the client, with the key deleted again | `TestCreateTimesOutWhilePollStands` |
+| `Txn` of a recipe under a lease number below 2^30 | `ErrLeaseNotFound` unless granted | always `ErrLeaseNotFound`: such a number is the time to live of a key of kube-apiserver | `TestRecipeTxnRejectsLegacyLease` |
+| `Txn` of one key written by others at each of 5 attempts | runs it | `Unavailable` | `TestTxnRetriesWhenKeyChangesUnderneath` |
+| `Txn` that creates its key on a backend without an order of revisions (NATS) | runs it | `InvalidArgument`, as before | `TestCreateOnBackendWithoutWaiter` |
+| `Range` sorted or filtered by create revision, without a revision | answers at the current revision | answers at the settled revision, the highest one below which no row can still appear, and puts it in the header; rows above it are left out | `TestSortedRangeReadsAtSettledRevision` |
 | `Alarm` with `ACTIVATE` | raises the alarm | refused; there are no alarms | `TestAlarmActivateRejected` |
 | `MemberUpdate`, `MemberList` | members have numbers of their own, peer addresses are stored | one member with the number 0; peer addresses are kept in memory until a restart, by each kine for itself | `TestMemberUpdateIsReturnedByMemberList` |
 | `MemberUpdate` with peer addresses that are not URLs, or none | the server takes them, its client checks them | `InvalidArgument` | `TestMemberUpdateBadPeerURLs` |
