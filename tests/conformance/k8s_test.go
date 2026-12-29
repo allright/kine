@@ -228,7 +228,8 @@ func TestK8sListPaged(t *testing.T) {
 
 // A key of a prefix is created, updated and deleted after a list, then the
 // prefix is watched from the list revision: the three events come in that
-// order, each with the previous value; a key outside the prefix is not seen.
+// order, each with the previous value; a key outside the prefix is not seen,
+// and nothing else comes before the marker key written last.
 func TestK8sWatchPrefix(t *testing.T) {
 	conform(t, func(t testing.TB, c *clientv3.Client) {
 		const prefix = "/registry/pods/default/"
@@ -248,12 +249,14 @@ func TestK8sWatchPrefix(t *testing.T) {
 		}
 		create(t, c, "/registry/secrets/default/web", "outside the prefix")
 		deleted := remove(t, c, key)
+		marker := create(t, c, prefix+"marker", "last")
 
 		events := watchEvents{watch: c.Watch(ctx, prefix, clientv3.WithPrefix(), clientv3.WithRev(list.Revision+1), clientv3.WithPrevKV(), clientv3.WithProgressNotify())}
 		want := []string{
 			fmt.Sprintf("PUT %s=%q previous=%q revision=%d", key, "one", "<none>", created),
 			fmt.Sprintf("PUT %s=%q previous=%q revision=%d", key, "two", "one", updated.Revision),
 			fmt.Sprintf("DELETE %s=%q previous=%q revision=%d", key, "", "two", deleted),
+			fmt.Sprintf("PUT %s=%q previous=%q revision=%d", prefix+"marker", "last", "<none>", marker),
 		}
 		var got []string
 		for range want {
