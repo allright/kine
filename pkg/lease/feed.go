@@ -71,7 +71,7 @@ func (l *Lessor) follow(ctx context.Context) error {
 				return errWatchClosed
 			}
 			for _, event := range batch.Events {
-				l.apply(event)
+				l.apply(ctx, event)
 			}
 		}
 	}
@@ -177,14 +177,15 @@ func (l *Lessor) listPage(ctx context.Context, from string, revision int64) (int
 	return l.storage.List(request, from, recordEnd, listPageSize, revision, false)
 }
 
-// apply takes note of an event of the storage; the events of other keys
-// than the records of leases are not for the lessor.
-func (l *Lessor) apply(event *server.Event) {
+// apply takes note of an event of the storage: of the record of a lease,
+// or of a key that may be under a lease.
+func (l *Lessor) apply(ctx context.Context, event *server.Event) {
 	if event.KV == nil {
 		return
 	}
 	id, ok := recordID(event.KV.Key)
 	if !ok {
+		l.track(ctx, event)
 		return
 	}
 	if event.Delete {

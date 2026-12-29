@@ -68,6 +68,8 @@ type Lessor struct {
 	// broken are the records that hold no time to live, with the revision
 	// each was reported at: the log has one line for a write of a record.
 	broken map[int64]int64
+	// keys are the keys under the leases.
+	keys keyIndex
 	// queue holds the times at which the leases are to be looked at.
 	queue dueQueue
 	// wake tells the expiry that the queue has a new entry.
@@ -88,6 +90,7 @@ func New(storage server.Backend) *Lessor {
 		leases:  map[int64]*lease{},
 		granted: map[int64]struct{}{},
 		broken:  map[int64]int64{},
+		keys:    newKeyIndex(),
 		jitter:  rand.N(maxJitter),
 		limit:   maxLeases,
 		wake:    make(chan struct{}, 1),
