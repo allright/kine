@@ -168,6 +168,10 @@ func (l *LimitedServer) createTxn(ctx context.Context, t singleKeyTxn) (*etcdser
 			l.undoCreate(ctx, t.key, rev)
 			return nil, err
 		}
+		if err := l.checkLeaseStored(ctx, t.put.Lease); err != nil {
+			l.undoCreate(ctx, t.key, rev)
+			return nil, err
+		}
 		return l.txnResponse(ctx, t, true, rev)
 	}
 	if err != ErrKeyExists {
@@ -188,6 +192,24 @@ func (l *LimitedServer) createTxn(ctx context.Context, t singleKeyTxn) (*etcdser
 		return nil, err
 	}
 	return l.txnResponse(ctx, t, false, rev)
+}
+
+// checkLeaseStored reads the record of the lease from the storage. The
+// lessor answers from its memory, which may keep for a while a lease that
+// another kine has ended. Once the revision of the key is settled, an end
+// of the lease made before the key was written is there to read.
+func (l *LimitedServer) checkLeaseStored(ctx context.Context, lease int64) error {
+	if lease == 0 {
+		return nil
+	}
+	_, record, err := l.backend.Get(ctx, LeaseRecordKey(lease), 0, true)
+	if err != nil {
+		return err
+	}
+	if record == nil {
+		return ErrLeaseNotFound
+	}
+	return nil
 }
 
 // undoCreate deletes the key a transaction has created and gives no answer
