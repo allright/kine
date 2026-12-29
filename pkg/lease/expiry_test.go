@@ -168,3 +168,39 @@ func TestRenewStartsTimeToLiveAtOnce(t *testing.T) {
 		}
 	})
 }
+
+// eventFirst is a storage whose event of a new key reaches the watchers
+// before the create returns to its caller.
+type eventFirst struct {
+	server.Backend
+}
+
+func (s eventFirst) Create(ctx context.Context, key string, value []byte, lease int64) (int64, error) {
+	revision, err := s.Backend.Create(ctx, key, value, lease)
+	synctest.Wait()
+	return revision, err
+}
+
+// The lessor gets the event of its own grant before the grant returns: the
+// lease is still its own and ends without the grace period.
+func TestGrantSeenByWatchFirstIsOwn(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx := t.Context()
+		storage := newStorage(t)
+		lessor := New(eventFirst{storage})
+		lessor.jitter = 300 * time.Millisecond
+		go lessor.Run(ctx)
+		synctest.Wait()
+		start := time.Now()
+
+		id := grant(ctx, t, lessor, 10)
+		sleepUntil(t, start, 10*time.Second-time.Millisecond)
+		if stored(ctx, t, storage, id) == nil {
+			t.Fatalf("the lease is gone before 10 s")
+		}
+		sleepUntil(t, start, 10*time.Second+time.Millisecond)
+		if stored(ctx, t, storage, id) != nil {
+			t.Errorf("the lease of the lessor itself is still there after 10 s: it waits the grace period")
+		}
+	})
+}

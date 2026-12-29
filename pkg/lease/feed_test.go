@@ -2,8 +2,10 @@ package lease
 
 import (
 	"context"
+	"errors"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -352,5 +354,79 @@ func TestLeaseBelowListRevisionIsNotLost(t *testing.T) {
 				t.Errorf("the lease is still there after 70 s, 20 s after its grant: the lessor forgot it at the reconcile")
 			}
 		})
+	})
+}
+
+// outage is a storage that is down for a while: its requests fail then. A
+// watch that is open stays open and silent.
+type outage struct {
+	server.Backend
+	down atomic.Bool
+}
+
+var errDown = errors.New("storage is down")
+
+func (s *outage) List(ctx context.Context, key, end string, limit, revision int64, keysOnly bool) (int64, []*server.KeyValue, error) {
+	if s.down.Load() {
+		return 0, nil, errDown
+	}
+	return s.Backend.List(ctx, key, end, limit, revision, keysOnly)
+}
+
+func (s *outage) Delete(ctx context.Context, key string, revision int64) (int64, *server.KeyValue, bool, error) {
+	if s.down.Load() {
+		return 0, nil, false, errDown
+	}
+	return s.Backend.Delete(ctx, key, revision)
+}
+
+func (s *outage) Watch(ctx context.Context, revision int64) server.WatchResult {
+	if s.down.Load() {
+		failed := make(chan error, 1)
+		failed <- errDown
+		return server.WatchResult{Eventc: make(chan server.EventBatch), Errorc: failed}
+	}
+	return s.Backend.Watch(ctx, revision)
+}
+
+// The storage is down for a while: the lessor does not stop. A lease whose
+// time came meanwhile is ended within a second after the storage is back,
+// and a lease granted later is followed and ended as before.
+func TestLessorOutlastsStorageOutage(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx := t.Context()
+		inner := newStorage(t)
+		storage := &outage{Backend: inner}
+		lessor := New(storage)
+		lessor.jitter = 0
+		go lessor.Run(ctx)
+		synctest.Wait()
+		start := time.Now()
+		own := grant(ctx, t, lessor, 60)
+
+		// down over the end of the lease at 60 s and over the reconcile
+		sleepUntil(t, start, 55*time.Second)
+		storage.down.Store(true)
+		sleepUntil(t, start, 90*time.Second)
+		if stored(ctx, t, inner, own) == nil {
+			t.Fatalf("the lease was ended while the storage was down")
+		}
+		storage.down.Store(false)
+		sleepUntil(t, start, 91*time.Second+time.Millisecond)
+		if stored(ctx, t, inner, own) != nil {
+			t.Errorf("the lease is still there a second after the storage is back")
+		}
+
+		sleepUntil(t, start, 100*time.Second)
+		foreign := grant(ctx, t, New(inner), 10)
+		// 10 s and the grace period of 2 s
+		sleepUntil(t, start, 112*time.Second-time.Millisecond)
+		if stored(ctx, t, inner, foreign) == nil {
+			t.Fatalf("the lease granted after the outage is gone before 112 s")
+		}
+		sleepUntil(t, start, 112*time.Second+time.Millisecond)
+		if stored(ctx, t, inner, foreign) != nil {
+			t.Errorf("the lease granted after the outage is still there after 112 s: the lessor does not follow the storage any more")
+		}
 	})
 }
