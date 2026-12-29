@@ -243,16 +243,8 @@ func (l *LogStructured) Watch(ctx context.Context, revision int64) server.WatchR
 		revision--
 	}
 
-	var batch server.EventBatch
-	var err error
-
-	if revision == 0 {
-		wr.CurrentRevision, err = l.CurrentRevision(ctx)
-		batch.CurrentRev = wr.CurrentRevision
-	} else {
-		batch, err = l.log.After(ctx, "", "", revision, 0)
-		wr.CurrentRevision = batch.CurrentRev
-	}
+	batch, err := l.catchUp(ctx, revision)
+	wr.CurrentRevision = batch.CurrentRev
 
 	if err != nil {
 		if !errors.Is(err, context.Canceled) {
@@ -294,6 +286,37 @@ func (l *LogStructured) Watch(ctx context.Context, revision int64) server.WatchR
 	}()
 
 	return wr
+}
+
+// catchUp returns the events after revision that the stream of the log will
+// not bring any more, and in CurrentRev the revision the stream goes on from.
+// The caller has subscribed to the stream already.
+func (l *LogStructured) catchUp(ctx context.Context, revision int64) (server.EventBatch, error) {
+	waiter, ordered := l.log.(server.RevisionWaiter)
+	if !ordered {
+		if revision == 0 {
+			rev, err := l.CurrentRevision(ctx)
+			return server.EventBatch{CurrentRev: rev}, err
+		}
+		return l.log.After(ctx, "", "", revision, 0)
+	}
+
+	// The settled revision is the border between the two sources. Up to it the
+	// database has every row, so the catch-up is complete; everything above it
+	// has not been sent yet and comes by the stream, since the subscription was
+	// made before the border was read. Rows above it that the database shows
+	// already are left to the stream: read here as well they would arrive
+	// twice, and ahead of a lower revision that commits late.
+	settled, err := waiter.SettledRevision(ctx)
+	if err != nil || revision == 0 {
+		return server.EventBatch{CurrentRev: settled}, err
+	}
+	batch, err := l.log.After(ctx, "", "", revision, 0)
+	for len(batch.Events) > 0 && batch.Events[len(batch.Events)-1].KV.ModRevision > settled {
+		batch.Events = batch.Events[:len(batch.Events)-1]
+	}
+	batch.CurrentRev = settled
+	return batch, err
 }
 
 func (l *LogStructured) DbSize(ctx context.Context) (int64, error) {
