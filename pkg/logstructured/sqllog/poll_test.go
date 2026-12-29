@@ -194,13 +194,18 @@ func TestPollStandsWhileFillHangs(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		db := fakedb.New(t)
 		db.PutRange(1, 9)
-		var fillTimes []time.Duration
+		var (
+			mu        sync.Mutex
+			fillTimes []time.Duration
+		)
 		db.FillFunc = func(ctx context.Context, _ int64) error {
 			start := time.Now()
 			select {
 			case <-time.After(time.Minute):
 			case <-ctx.Done():
 			}
+			mu.Lock()
+			defer mu.Unlock()
 			fillTimes = append(fillTimes, time.Since(start))
 			return errFill
 		}
@@ -209,6 +214,8 @@ func TestPollStandsWhileFillHangs(t *testing.T) {
 
 		db.Put(11)
 		wantSent(t, sentWithin(t, events, 30*time.Second))
+		mu.Lock()
+		defer mu.Unlock()
 		if len(fillTimes) < 5 {
 			t.Errorf("Fill called %d times in 30 seconds, want it repeated at least 5 times", len(fillTimes))
 		}
@@ -223,8 +230,10 @@ func TestPollStandsWhileFillHangs(t *testing.T) {
 		default:
 		}
 
+		mu.Unlock()
 		db.Put(10)
 		wantSent(t, sentWithin(t, events, 5*time.Second), 10, 11)
+		mu.Lock()
 		synctest.Wait()
 		select {
 		case err := <-settled:
