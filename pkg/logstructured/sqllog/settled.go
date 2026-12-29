@@ -55,23 +55,30 @@ func (s *settledRevision) isRunning() bool {
 // wait returns the revision once it is ready and has reached rev.
 func (s *settledRevision) wait(ctx context.Context, rev int64) (int64, error) {
 	for {
-		s.mu.Lock()
-		if s.ready && s.rev >= rev {
-			defer s.mu.Unlock()
-			return s.rev, nil
+		settled, changed := s.reached(rev)
+		if changed == nil {
+			return settled, nil
 		}
-		if s.changed == nil {
-			s.changed = make(chan struct{})
-		}
-		changed := s.changed
-		s.mu.Unlock()
-
 		select {
 		case <-changed:
 		case <-ctx.Done():
 			return 0, ctx.Err()
 		}
 	}
+}
+
+// reached returns the revision if it is ready and has reached rev, or else the
+// channel that is closed when it changes.
+func (s *settledRevision) reached(rev int64) (int64, <-chan struct{}) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.ready && s.rev >= rev {
+		return s.rev, nil
+	}
+	if s.changed == nil {
+		s.changed = make(chan struct{})
+	}
+	return 0, s.changed
 }
 
 // WaitSettled returns when every revision up to rev has been seen by the poll

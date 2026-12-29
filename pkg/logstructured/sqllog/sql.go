@@ -700,22 +700,19 @@ func (s *SQLLog) poll(result chan server.EventBatch, pollStart, passEnd int64) {
 					// driver to inject an extra delay into the retry before filling.
 					s.d.FillRetryDelay(s.ctx)
 					break
-				} else {
-					if err := s.fill(next); err == nil {
-						if trace {
-							logrus.Tracef("FILL, revision=%d, err=%v", next, err)
-						}
-						select {
-						case s.notify <- next:
-						default:
-						}
-					} else {
-						if trace {
-							logrus.Tracef("FILL FAILED, revision=%d, err=%v", next, err)
-						}
-					}
-					break
 				}
+				if err := s.fill(next); err == nil {
+					if trace {
+						logrus.Tracef("FILL, revision=%d, err=%v", next, err)
+					}
+					select {
+					case s.notify <- next:
+					default:
+					}
+				} else if trace {
+					logrus.Tracef("FILL FAILED, revision=%d, err=%v", next, err)
+				}
+				break
 			}
 
 			// we have done something now that we should save the last revision.  We don't save here now because
