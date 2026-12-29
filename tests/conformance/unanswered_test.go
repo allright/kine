@@ -33,7 +33,7 @@ func unansweredAcquire(ctx context.Context, t *testing.T, stand lockStand) (*con
 	err := mutex.Lock(short)
 	cancel()
 	if err == nil {
-		t.Fatalf("the lock was answered while the poll stands on a held row")
+		t.Fatal("the lock was answered while the poll stands on a held row")
 	}
 	release()
 	if err := <-written; err != nil {
