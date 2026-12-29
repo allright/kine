@@ -1,0 +1,58 @@
+package server_test
+
+import (
+	"context"
+	"sync"
+	"testing"
+
+	"github.com/k3s-io/kine/pkg/drivers"
+	"github.com/k3s-io/kine/pkg/drivers/memory"
+	"github.com/k3s-io/kine/pkg/server"
+	"go.etcd.io/etcd/api/v3/etcdserverpb"
+)
+
+// overtakenBackend lets another client update the key between the read and the
+// write of the first deletes. SQL backends then report the key as not deleted
+// and return its present value.
+type overtakenBackend struct {
+	server.Backend
+	races int
+}
+
+func (b *overtakenBackend) Delete(ctx context.Context, key string, revision int64) (int64, *server.KeyValue, bool, error) {
+	if b.races > 0 {
+		b.races--
+		_, kv, err := b.Get(ctx, key, 0, false)
+		if err != nil {
+			return 0, nil, false, err
+		}
+		rev, kv, _, err := b.Update(ctx, key, []byte("newer"), kv.ModRevision, 0)
+		return rev, kv, false, err
+	}
+	return b.Backend.Delete(ctx, key, revision)
+}
+
+// A plain delete has no condition: a key updated while it is being deleted is
+// still deleted, and never reported as missing.
+func TestDeleteRangeOvertakenByUpdate(t *testing.T) {
+	ctx := t.Context()
+	_, mem, err := memory.New(ctx, &sync.WaitGroup{}, &drivers.Config{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := mem.Create(ctx, "/a", []byte("old"), 0); err != nil {
+		t.Fatal(err)
+	}
+	kv := server.New(&overtakenBackend{Backend: mem, races: 2}, "memory", 0, "")
+
+	resp, err := kv.DeleteRange(ctx, &etcdserverpb.DeleteRangeRequest{Key: []byte("/a")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resp.Deleted != 1 {
+		t.Errorf("deleted = %d, want 1", resp.Deleted)
+	}
+	if _, left, err := mem.Get(ctx, "/a", 0, false); err != nil || left != nil {
+		t.Errorf("after the delete: key %v, error %v, want no key", left, err)
+	}
+}
