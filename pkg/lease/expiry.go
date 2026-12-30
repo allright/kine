@@ -61,6 +61,10 @@ func (l *Lessor) tick(ctx context.Context) {
 			delete(l.leases, id)
 		}
 		l.mu.Unlock()
+		// writes hang: list the leases again before the rest
+		if time.Since(now) > renewWindow {
+			break
+		}
 	}
 	started := time.Now()
 	for key, revision := range l.orphans(tick, started) {

@@ -396,6 +396,31 @@ func TestLeaseThatCouldNotBeEndedIsTriedAgainLater(t *testing.T) {
 	})
 }
 
+// While deletes are not answered a tick ends after the first of them: the
+// leases are listed again before the rest.
+func TestTickEndsAtDeleteNotAnswered(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		storage := &faulty{Backend: newStorage(t)}
+		lessor := run(t, storage)
+		for range 6 {
+			grant(t, lessor, 2)
+		}
+		hang := func(string) {
+			select {
+			case <-time.After(requestTimeout):
+			case <-t.Context().Done():
+			}
+		}
+		storage.before.Store(&hang)
+		time.Sleep(4 * time.Second)
+		storage.lists.Store(0)
+		time.Sleep(12 * time.Second)
+		if storage.lists.Load() == 0 {
+			t.Error("the leases were not listed for 12 s")
+		}
+	})
+}
+
 // While the keys cannot be read the log says so once, not every second.
 func TestFailedReadOfKeysIsLoggedOnce(t *testing.T) {
 	hook := logtest.NewLocal(logrus.StandardLogger())
