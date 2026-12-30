@@ -19,8 +19,7 @@ func sortKVs(kvs []*KeyValue, order etcdserverpb.RangeRequest_SortOrder) {
 	})
 }
 
-// pruneByRevision drops the keys created after the given revision. Zero means
-// no filter.
+// pruneByRevision drops the keys created after the revision; 0 means no filter.
 func pruneByRevision(kvs []*KeyValue, maxCreateRevision int64) []*KeyValue {
 	if maxCreateRevision == 0 {
 		return kvs

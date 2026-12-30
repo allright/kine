@@ -24,8 +24,7 @@ Range (Get/List) operations directly query the database without interacting with
 goroutine.
 
 Database compaction (pruning of deleted or replaced keys) is handled internally by Kine;
-compaction requests via GRPC are acknowledged, and acted upon only when Kine does not
-compact by itself (`--compact-interval=0`).
+compaction requests via GRPC are acknowledged but not acted upon.
 
 Lease/TTL is handled by a simple goroutine that watches all events, and places into a work
 queue future removal of any keys that have a TTL. The TTL is checked again when the item is
@@ -144,10 +143,8 @@ This section provides an overview of the sections listed in the block flow diagr
   - Queries for new rows inserted by other writers sharing the same backend database
   - Select is woken early by notify channel which suggests a new revision to check 
   - Creates fills if jumps in revision ID are observed - ensures that events observe a strict linear sequence without missing any rows
-  - Never passes a missing revision before its row or fill is visible; each attempt to fill is bounded by 2 seconds and repeated. Revisions at or below the compact revision are not gaps
-  - Starts with the log, before any watch
-  - Starts at the compact revision and sends nothing until it has passed the revision that was current at start
-  - The revision it has reached is the settled revision; `WaitSettled` and `SettledRevision` of the log read it
+  - Never passes a missing revision before its row or fill is visible; revisions at or below the compact revision are not gaps
+  - Starts with the log at the compact revision, and sends nothing until it has passed the revision that was current at start
   - Converts `[]row` to `[]event` batch and sends to broadcaster channel  
     Broadcaster channel has no queue
 

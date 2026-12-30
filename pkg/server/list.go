@@ -10,8 +10,7 @@ import (
 	"google.golang.org/grpc/status"
 )
 
-// maxSortedKeys bounds the keys of a sorted or filtered list. A larger range is
-// refused; a backend that ignores the limit has read it into memory by then.
+// maxSortedKeys bounds the keys of a sorted or filtered list.
 const maxSortedKeys = 10000
 
 func (l *LimitedServer) list(ctx context.Context, r *etcdserverpb.RangeRequest) (*RangeResponse, error) {
@@ -134,16 +133,11 @@ func (l *LimitedServer) listSorted(ctx context.Context, key, end string, revisio
 	}, nil
 }
 
-// settledForRead returns the revision a read of the queue of a mutex or an
-// election is made at and answered with. The session opens its watch from
-// the revision of the answer, and the highest revision of the storage may
-// be above a row that is still to commit: a delete of the key the session
-// waits for, committed below it, would never be sent to that watch. So the
-// read is made at the settled revision, once that has reached the highest
-// revision of the storage: every write answered before the read is in it.
-// The highest revision is asked from the storage, not taken from what this
-// server remembers: the client may have written its key through another
-// server, whose rows this one has not seen yet.
+// settledForRead returns the revision the queue of a mutex or an election is
+// read at. The session opens its watch from the revision of the answer: above
+// a row that is still to commit, it would never get the delete it waits for.
+// The highest revision is asked from the storage, as the client may have
+// written its key through another server.
 func (l *LimitedServer) settledForRead(ctx context.Context) (int64, error) {
 	stored, err := l.waiter.StoredRevision(ctx)
 	if err != nil {

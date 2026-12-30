@@ -10,8 +10,7 @@ import (
 // explicit interface check
 var _ etcdserverpb.MaintenanceServer = (*KVServerBridge)(nil)
 
-// Alarm answers that no alarm is raised. Kine has no alarms, so there is nothing
-// to switch off, and none can be raised.
+// Alarm answers that no alarm is raised: kine has none.
 func (s *KVServerBridge) Alarm(ctx context.Context, r *etcdserverpb.AlarmRequest) (*etcdserverpb.AlarmResponse, error) {
 	switch r.Action {
 	case etcdserverpb.AlarmRequest_GET, etcdserverpb.AlarmRequest_DEACTIVATE:

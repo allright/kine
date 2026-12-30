@@ -147,7 +147,6 @@ func Listen(ctx context.Context, config Config) (etcd ETCDConfig, rerr error) {
 		return ETCDConfig{}, fmt.Errorf("starting kine backend: %w", err)
 	}
 
-	// the lessor ends the leases that are not renewed, until the backend is stopped
 	lessor := lease.New(backend)
 	wg.Add(1)
 	go func() {

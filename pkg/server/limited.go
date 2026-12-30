@@ -16,7 +16,7 @@ type LimitedServer struct {
 }
 
 // checkLease refuses a write under a lease that is not there. A number of
-// the old kind is the time to live of the key itself: no lease is asked for.
+// the old kind is the time to live of the key itself.
 func (l *LimitedServer) checkLease(ctx context.Context, lease int64) error {
 	if IsLegacyLease(lease) {
 		return nil

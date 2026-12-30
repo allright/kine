@@ -14,7 +14,6 @@ import (
 // explicit interface check
 var _ etcdserverpb.KVServer = (*KVServerBridge)(nil)
 
-// checkRangeOptions refuses the options of a read that kine does not have.
 func checkRangeOptions(r *etcdserverpb.RangeRequest) error {
 	if r.SortTarget != etcdserverpb.RangeRequest_CREATE {
 		if r.SortOrder != 0 {

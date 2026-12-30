@@ -10,8 +10,6 @@ import (
 	"google.golang.org/grpc/status"
 )
 
-// ErrLeaseIDChosenByServer refuses a grant that asks for a lease number of
-// its own: a number is unique only when the storage has given it out.
 var ErrLeaseIDChosenByServer = status.Error(codes.InvalidArgument, "etcdserver: the lease ID is chosen by the server")
 
 // explicit interface check
@@ -39,9 +37,8 @@ func (s *KVServerBridge) LeaseRevoke(ctx context.Context, req *etcdserverpb.Leas
 	return &etcdserverpb.LeaseRevokeResponse{Header: &etcdserverpb.ResponseHeader{}}, nil
 }
 
-// LeaseKeepAlive renews the lease of every request of the stream. A lease
-// that does not exist is answered with a time to live of 0, the way etcd
-// does; an error of the lessor ends the stream, and never reads as a renewal.
+// LeaseKeepAlive answers a lease that does not exist with a time to live of
+// 0, the way etcd does; an error of the lessor ends the stream.
 func (s *KVServerBridge) LeaseKeepAlive(stream etcdserverpb.Lease_LeaseKeepAliveServer) error {
 	for {
 		req, err := stream.Recv()

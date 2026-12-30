@@ -23,9 +23,8 @@ import (
 
 const minCompactBatchSize = 100
 
-// fillTimeout bounds one attempt to fill a missing revision. An attempt that
-// runs out is not an answer: the poll loop reads the log again and retries, so
-// a hung connection is given up and a row that appeared meanwhile is seen.
+// fillTimeout bounds one attempt to fill a missing revision; the poll loop
+// reads the log again and retries.
 const fillTimeout = 2 * time.Second
 
 type SQLLog struct {
@@ -76,9 +75,7 @@ func (s *SQLLog) Start(ctx context.Context) error {
 		return err
 	}
 	// The poll loop starts with the log and not with the first watch: the
-	// settled revision is asked for by requests that open no watch. A poll
-	// that cannot start fails the start of the log, as a database that
-	// cannot be read does above.
+	// settled revision is asked for by requests that open no watch.
 	return s.broadcaster.Start(s.startWatch)
 }
 
@@ -298,9 +295,9 @@ func (s *SQLLog) compact(compactRev int64, targetCompactRev int64) (int64, int64
 	// Ensure that we never compact the most recent 1000 revisions
 	targetCompactRev = safeCompactRev(targetCompactRev, currentRev, s.compactMinRetain)
 
-	// Never compact above the revision the poll loop has reached. A revision
-	// at or below the compact revision is not a gap to it, so a compaction
-	// above a gap it stands on would let it pass the gap without its row.
+	// Never compact above the revision the poll loop has reached: a revision
+	// at or below the compact revision is not a gap to it, and it would pass
+	// a gap it stands on without its row.
 	targetCompactRev = s.settled.below(targetCompactRev)
 
 	// Don't bother compacting to a revision that has already been compacted
@@ -520,8 +517,7 @@ func RowsToEvents(rows *sql.Rows, val, prev bool) (server.EventBatch, int64, err
 			batch.Events = append(batch.Events, event)
 		}
 	}
-	// A read that ended on an error is not the whole answer: the catch-up of a
-	// watch would take its rows for all there is and lose the rest.
+	// A read that ended on an error is not the whole answer.
 	if err := rows.Err(); err != nil {
 		return batch, 0, err
 	}
@@ -549,28 +545,26 @@ func (s *SQLLog) startWatch() (chan server.EventBatch, error) {
 	maxJitter := float64(s.compactIntervalJitter) / 100.0 * float64(s.compactInterval)
 	jitter := time.Duration(rand.Float64()*2*maxJitter - maxJitter)
 
-	// The poll loop does not start at the current revision: an insert that is
-	// open right now with a lower revision would never be seen as a gap. It
-	// reads the log from the compact revision instead - rows above it are
-	// never removed, so a missing revision there is always a gap - and sends
-	// nothing to watchers until it has passed the current revision.
+	// The poll loop starts at the compact revision, not at the current one: an
+	// insert that is open right now with a lower revision would never be seen
+	// as a gap. Nothing is sent to watchers until it has passed the current revision.
 	compactRev, err := s.d.GetCompactRevision(s.ctx)
 	if err != nil {
 		return nil, err
 	}
 
 	// start compaction and polling at the same time to watch starts
-	// at the oldest revision, but compaction doesn't create gaps.
-	// Nothing below can fail: a start that fails is repeated by the next
-	// watch, and would leave one more compactor behind each time.
+	// at the oldest revision, but compaction doesn't create gaps
 	if s.compactInterval <= 0 {
 		logrus.Debugf("COMPACT disabled; automatic compaction will not occur")
 	} else {
 		go s.compactor(s.compactInterval + jitter)
 	}
 
-	// CurrentRevision must not stay behind rows that other kine servers wrote
-	// before the watch started, while the initial pass is still below them.
+	// poll() raises currentRev only for rows after pollStart, so raise it to
+	// pollStart here. Otherwise CurrentRevision stays behind rows that other
+	// kine servers wrote before the watch started, until the poll loop reads a
+	// newer row.
 	s.advanceCurrentRev(pollStart)
 	s.settled.advance(compactRev, compactRev >= pollStart)
 
@@ -591,8 +585,7 @@ type pollPosition struct {
 }
 
 // poll reads the log after pollStart and sends its events in the order of
-// revisions. Events up to passEnd, the revision that was current when the
-// loop started, were there before any watch and are not sent.
+// revisions. Events up to passEnd were there before any watch and are not sent.
 func (s *SQLLog) poll(result chan server.EventBatch, pollStart, passEnd int64) {
 	var (
 		stmt        *query.Stmt
@@ -626,8 +619,7 @@ func (s *SQLLog) poll(result chan server.EventBatch, pollStart, passEnd int64) {
 			case <-wait.C:
 			}
 		}
-		// The wait above is skipped after a full batch, and may end by a notice
-		// or a tick although the log is stopped: no query is made then.
+		// The wait above is skipped after a full batch.
 		if s.ctx.Err() != nil {
 			return
 		}
@@ -637,7 +629,6 @@ func (s *SQLLog) poll(result chan server.EventBatch, pollStart, passEnd int64) {
 			stmt, err = s.d.PrepareAfter(s.ctx, s.pollBatchSize)
 			if err != nil {
 				logrus.Errorf("Failed to prepare to list latest changes: %v", err)
-				// A database that fails is asked again at the next poll, not at once.
 				waitForMore = true
 			}
 			continue
@@ -678,8 +669,7 @@ func (s *SQLLog) poll(result chan server.EventBatch, pollStart, passEnd int64) {
 		before := pos.revision
 		sequential, fillFailed := s.inOrder(&pos, batch.Events, compact)
 		if fillFailed {
-			// Nothing has changed: read the log again at the next poll
-			// and not at once, as after a full batch.
+			// Nothing has changed: do not read the log again at once.
 			waitForMore = true
 		}
 
@@ -698,9 +688,8 @@ func (s *SQLLog) poll(result chan server.EventBatch, pollStart, passEnd int64) {
 	}
 }
 
-// inOrder moves pos over the events that follow it without a missing revision
-// and returns those of them that watchers get: all but the fills. It stops
-// at a missing revision; fillFailed says that the attempt to fill it failed.
+// inOrder moves pos over the events up to the first missing revision and
+// returns those of them that watchers get: all but the fills.
 func (s *SQLLog) inOrder(pos *pollPosition, events []*server.Event, compact int64) (sequential []*server.Event, fillFailed bool) {
 	trace := logrus.IsLevelEnabled(logrus.TraceLevel)
 	sequential = make([]*server.Event, 0, len(events))
@@ -713,9 +702,8 @@ func (s *SQLLog) inOrder(pos *pollPosition, events []*server.Event, compact int6
 		}
 		// Ensure that we are notifying events in a sequential fashion. For example if we find row 4 before 3
 		// we don't want to notify row 4 because 3 is essentially dropped forever.
-		// A missing revision is passed only once its row is visible: the real one or the
-		// fill. Until then the poll stands, however long that takes; an insert that
-		// commits late would otherwise show up below a revision watchers have already seen.
+		// A missing revision is passed only once its row or its fill is visible: an insert
+		// that commits late would otherwise show up below a revision watchers have seen.
 		if event.KV.ModRevision != next {
 			if trace {
 				logrus.Tracef("MODREVISION GAP: expected %v, got %v", next, event.KV.ModRevision)
@@ -735,9 +723,8 @@ func (s *SQLLog) inOrder(pos *pollPosition, events []*server.Event, compact int6
 	return sequential, false
 }
 
-// closeGap is called each time the poll loop finds the revision next missing.
-// The first time it only asks for a quick retry; from the second on it asks
-// the dialect to fill the revision, and returns the error of that.
+// closeGap asks for a quick retry the first time the revision next is found
+// missing, and for a fill from the second time on.
 func (s *SQLLog) closeGap(pos *pollPosition, next int64) error {
 	if pos.skip != next {
 		// This is the first time we have encountered this missing revision, so
@@ -767,9 +754,8 @@ func (s *SQLLog) closeGap(pos *pollPosition, next int64) error {
 	return nil
 }
 
-// passCompacted is called when the initial pass finds no row above its position
-// although the row at passEnd was there when the pass started: the rest has been
-// compacted. The pass goes on from the compact revision if that confirms it.
+// passCompacted moves the initial pass on when it finds no row above its
+// position: the rows up to the compact revision were compacted meanwhile.
 func (s *SQLLog) passCompacted(pos *pollPosition) {
 	compact, err := s.d.GetCompactRevision(s.ctx)
 	if err != nil || compact <= pos.revision {
@@ -785,7 +771,6 @@ func (s *SQLLog) settle(pos *pollPosition) {
 	s.settled.advance(pos.revision, pos.revision >= pos.passEnd)
 }
 
-// fill asks the dialect for a fill at a missing revision, for no longer than fillTimeout.
 func (s *SQLLog) fill(revision int64) error {
 	ctx, cancel := context.WithTimeout(s.ctx, fillTimeout)
 	defer cancel()
@@ -988,8 +973,7 @@ func (s *SQLLog) Compact(ctx context.Context, targetCompactRev int64) (int64, er
 	// manual compact is a no-op unless automatic compaction is disabled
 	manual := s.compactInterval <= 0
 	if manual {
-		// compact goes no further than the poll loop has reached. Wait for it,
-		// or the client would be told of a compaction that stopped short.
+		// compact goes no further than the poll loop has reached: wait for it
 		waitCtx, cancel := context.WithTimeout(ctx, s.compactTimeout)
 		defer cancel()
 		if err := s.WaitSettled(waitCtx, targetCompactRev); err != nil {

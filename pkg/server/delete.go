@@ -11,8 +11,7 @@ import (
 	"google.golang.org/grpc/status"
 )
 
-// maxDeleteAttempts bounds how often a plain delete of a key that others keep
-// writing is tried.
+// maxDeleteAttempts bounds a plain delete of a key that others keep writing.
 const maxDeleteAttempts = 10
 
 func isDelete(txn *etcdserverpb.TxnRequest) (int64, []string, bool, bool, bool) {
@@ -51,11 +50,9 @@ func isDelete(txn *etcdserverpb.TxnRequest) (int64, []string, bool, bool, bool) 
 	return 0, nil, false, false, false
 }
 
-// DeleteRange deletes a single key without any condition. The key must not be
-// empty: backends take that for all keys.
+// DeleteRange deletes a single key without any condition.
 func (l *LimitedServer) DeleteRange(ctx context.Context, r *etcdserverpb.DeleteRangeRequest) (*etcdserverpb.DeleteRangeResponse, error) {
-	// redirect apiserver delete to the substitute compact revision key: kine
-	// keeps its own compact revision under the original one
+	// redirect apiserver delete to the substitute compact revision key
 	if bytes.Equal(r.Key, compactRevKey) {
 		r.Key = compactRevAPI
 	}

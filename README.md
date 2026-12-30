@@ -26,16 +26,12 @@ If you want to run multiple Kine instances (or multiple K3s server nodes, using 
 * The SQLite backend does not support use of temporary or in-memory databases; use the Memory backend instead.
 * The SQLite backend does not not support running multiple instances against a shared DB file; either on a single host, or on shared storage mounted by multiple hosts.
 
-## Order of Events
+## Locks and Elections
 
-Kine sends the events of the SQL backends strictly in the order of revisions. A revision whose row is not visible yet - its insert is still open in another session - holds back every event after it until the row, or the fill kine puts in its place, is visible.
-* While such an insert is open, watches through this Kine instance wait. Nothing is lost or repeated when it commits.
-* A watch with a start revision gets every event from that revision on, also the one of a row that commits late. A watch without one gets the events above the revision that is current when it opens.
-* At start Kine reads the log from the compact revision to the current one, to close the gaps left there; watches with a start revision open when it is done. A client that opens its watches on one gRPC stream waits with all of them, as they are created one after another.
-    * The read costs more than its length: on PostgreSQL about a third of a second for 10 000 rows above the compact revision and several seconds for 50 000.
-    * With `--compact-interval=0` Kine does not compact by itself; the log is then compacted only when a client asks for it, as the Kubernetes apiserver does every 5 minutes. With no client that does, the read at start is the whole log.
-* A Kine instance does not compact above the revision it has itself reached, also when a client asks for more: such a request waits for Kine to reach the revision, and fails after `--compact-timeout`. Another instance on the same database may compact further.
-* On MySQL it has not been verified that the insert of a fill waits for the open insert of the same revision, as it does on PostgreSQL.
+`Session`, `Mutex` and `Election` of the etcd client's `concurrency` package work on the SQL backends, also with several Kine instances on one database.
+* A lease is a record under `/kine/leases/`. Every instance reads the records once a second while there are any, and ends the leases that were not renewed. A lease number below 2^30 is, as before, the time to live of the one key written with it.
+* Events of the SQL backends are sent strictly in the order of revisions: a revision whose row is not visible yet, because its insert is still open in another session, holds back the events after it until the row or a fill is visible.
+* At start Kine reads the log from the compact revision to the current one before it opens watches with a start revision, and it does not compact above the revision it has itself reached.
 
 ## Developer Documentation
 
