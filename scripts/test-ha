@@ -9,6 +9,8 @@
 #
 # KINE_HA_BIN is a kine binary to test in place of the tree; KINE_HA_OLD is
 # the binary of the old release, which is downloaded when it is not given.
+# KINE_HA_PEER is a kine binary of another version of the locks, run as the
+# first of the two servers.
 set -e
 cd $(dirname $0)/..
 

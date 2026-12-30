@@ -47,6 +47,9 @@ const (
 	// binEnv is a kine binary built elsewhere; without it the stand builds
 	// the tree it is in.
 	binEnv = "KINE_HA_BIN"
+	// peerEnv is a kine binary of another version of the locks: it runs as
+	// the first of the two servers, as in a rolling update.
+	peerEnv = "KINE_HA_PEER"
 	// runEnv names the run: the containers, their label and the directory
 	// of the run carry it, so that scripts/test-ha can remove what a run
 	// has left.
@@ -555,9 +558,6 @@ func (k *kine) restart(t testing.TB) {
 
 // standOptions are what a test may ask of its stand.
 type standOptions struct {
-	// binaries are the kine binaries of the first and the second server;
-	// an empty one is the binary of the tree.
-	binaries [2]string
 	// linux are kine binaries built for Linux, an old release of kine: the
 	// server with one runs in a container.
 	linux [2]string
@@ -611,9 +611,9 @@ func newStand(t *testing.T, options standOptions) *stand {
 		s.through[i] = d.dsn(d.inputs[i], name)
 		// the sessions of a kine in the database carry its name
 		own := s.through[i] + "&application_name=" + kineName(i)
-		bin := options.binaries[i]
-		if bin == "" {
-			bin = d.bin
+		bin := d.bin
+		if peer := os.Getenv(peerEnv); peer != "" && i == 0 {
+			bin = peer
 		}
 		// the name of the process begins with the directory of the run:
 		// scripts/test-ha finds by it what a run that was cut short has left
