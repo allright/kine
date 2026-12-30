@@ -211,8 +211,10 @@ func (l *LimitedServer) createTxn(ctx context.Context, t singleKeyTxn) (*etcdser
 // applied and its answer is lost: the session finds the key when it asks
 // again, and the key goes with the lease when the session gives up. A
 // delete here could take the key from under that second acquire. Only a
-// key written under a lease that is gone is deleted again: no lessor would
-// do it, and the second acquire of that session is refused as well.
+// key written under a lease that is gone is deleted again. A lessor would
+// do it too, but only once it has seen the key and has asked the storage
+// about its lease, and until then the key would stand in the queue. No
+// second acquire loses it: under that lease each is refused.
 func (l *LimitedServer) answerCreate(ctx context.Context, t singleKeyTxn, rev int64) (*etcdserverpb.TxnResponse, error) {
 	if err := l.waiter.WaitSettled(ctx, rev); err != nil {
 		return nil, err
