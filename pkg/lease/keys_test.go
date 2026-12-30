@@ -123,3 +123,35 @@ func TestKeyBelowListRevisionIsNotLost(t *testing.T) {
 		want(t, storage, false, "after the lease", record(id), "/late")
 	})
 }
+
+// grantedAfterList is a storage in which, right after one list of the
+// leases was read, a lease is granted and a key is written under it.
+type grantedAfterList struct {
+	server.Backend
+	t    *testing.T
+	once sync.Once
+}
+
+func (s *grantedAfterList) List(ctx context.Context, key, end string, limit, revision int64, keysOnly bool) (int64, []*server.KeyValue, error) {
+	rev, kvs, err := s.Backend.List(ctx, key, end, limit, revision, keysOnly)
+	if key == recordPrefix {
+		s.once.Do(func() {
+			putUnder(s.t, s.Backend, "/new", grant(s.t, New(s.Backend), 3600))
+			// the event of the key gets to the lessor
+			time.Sleep(time.Millisecond)
+		})
+	}
+	return rev, kvs, err
+}
+
+// A list of the leases says nothing about a key the lessor has seen only
+// after it: the lease of the key may be younger than the list.
+func TestKeyOfLeaseGrantedDuringListIsKept(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		storage := newStorage(t)
+		lessor := run(t, &grantedAfterList{Backend: storage, t: t})
+		grant(t, lessor, 3600)
+		time.Sleep(5 * time.Second)
+		want(t, storage, true, "under its live lease", "/new")
+	})
+}
