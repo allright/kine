@@ -206,6 +206,7 @@ func (l *Lessor) Renew(ctx context.Context, id int64) (int64, error) {
 	for range renewAttempts {
 		_, record, err := l.storage.Get(ctx, key, 0, false)
 		if err != nil {
+			l.storageFailed(ctx, err)
 			return 0, err
 		}
 		if record == nil {
@@ -218,8 +219,10 @@ func (l *Lessor) Renew(ctx context.Context, id int64) (int64, error) {
 		// the condition keeps a lease that was revoked meanwhile from coming back
 		revision, _, renewed, err := l.storage.Update(ctx, key, record.Value, record.ModRevision, 0)
 		if err != nil {
+			l.storageFailed(ctx, err)
 			return 0, err
 		}
+		l.storageAnswered()
 		if renewed {
 			// not left to the watch: its event may be late, and the lessor
 			// would try to end the lease at the revision before the renewal
