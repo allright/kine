@@ -189,21 +189,13 @@ func (l *Lessor) keysOf(id int64) map[string]int64 {
 }
 
 // deleteKeys deletes the keys of an ended lease, each at the revision it
-// was under the lease at. A key that is not deleted is tried at the next tick.
+// was under the lease at. A key stays in keys until the event of its delete
+// comes, and is tried again at the next tick until then.
 func (l *Lessor) deleteKeys(ctx context.Context, keys map[string]int64) error {
 	for key, revision := range keys {
-		_, current, deleted, err := l.storage.Delete(ctx, key, revision)
-		if err != nil {
+		if _, _, _, err := l.storage.Delete(ctx, key, revision); err != nil {
 			return err
 		}
-		if !deleted && current != nil && current.ModRevision == revision {
-			continue
-		}
-		l.mu.Lock()
-		if l.keys[key].revision == revision {
-			delete(l.keys, key)
-		}
-		l.mu.Unlock()
 	}
 	return nil
 }
