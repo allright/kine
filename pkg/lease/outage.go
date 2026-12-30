@@ -75,7 +75,7 @@ func (l *Lessor) hold(e expiring) (held bool) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	wait := time.Until(l.heldUntil)
-	if e.missed || l.down || wait <= 0 {
+	if e.missed || wait <= 0 {
 		return false
 	}
 	if known := l.leases[e.id]; known != nil && known.revision == e.revision {

@@ -8,6 +8,7 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/google/go-cmp/cmp"
 	"github.com/k3s-io/kine/pkg/server"
 )
 
@@ -199,5 +200,108 @@ func TestFailedRenewalCountsAsOutage(t *testing.T) {
 		sleepUntil(t, start, back)
 		storage.on.Store(false)
 		wantWindowAfter(ctx, t, storage.Backend, start, back, id)
+	})
+}
+
+// The first lessor alone loses its link to the storage, from 3 s to 11.9 s.
+// The lease it has granted can be renewed through the second one all the
+// while, so the second ends it at its ordinary time: 10 s and the grace
+// period of 2 s.
+func TestLessorWithoutOutageEndsLeaseAtItsTime(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx := t.Context()
+		inner := newStorage(t)
+		link := &outage{Backend: inner}
+		first := runLessor(ctx, link)
+		runLessor(ctx, &outage{Backend: inner})
+		start := time.Now()
+		id := grant(ctx, t, first, 10)
+		downFor(t, link, start, 3*time.Second, 11900*time.Millisecond)
+		sleepUntil(t, start, 12*time.Second-time.Millisecond)
+		if stored(ctx, t, inner, id) == nil {
+			t.Fatal("the lease is gone before 12 s")
+		}
+		sleepUntil(t, start, 12*time.Second+time.Millisecond)
+		if stored(ctx, t, inner, id) != nil {
+			t.Error("the lease is still there after 12 s: the second lessor has seen no outage")
+		}
+	})
+}
+
+// The storage does not refuse the requests of the outage but leaves them
+// without an answer. The probe is given up in time for the lease to have
+// its 5 s from the return of the storage, and no more than a second above.
+func TestSilentStorageCountsAsOutage(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx := t.Context()
+		inner := newStorage(t)
+		storage := &silent{Backend: inner}
+		lessor := New(storage)
+		go lessor.Run(ctx)
+		synctest.Wait()
+		start := time.Now()
+		id := grant(ctx, t, lessor, 10)
+		sleepUntil(t, start, 3*time.Second)
+		storage.mute.Store(true)
+		const back = 9900 * time.Millisecond
+		sleepUntil(t, start, back)
+		storage.mute.Store(false)
+		wantWindowAfter(ctx, t, inner, start, back, id)
+	})
+}
+
+// timedReads is a storage that takes down the time of every read of a key.
+type timedReads struct {
+	server.Backend
+	at []time.Time
+}
+
+func (s *timedReads) Get(ctx context.Context, key string, revision int64, keysOnly bool) (int64, *server.KeyValue, error) {
+	s.at = append(s.at, time.Now())
+	return s.Backend.Get(ctx, key, revision, keysOnly)
+}
+
+// The lessor reads nothing while no lease is within 5 s of its time, and one
+// key a second from then on. The lease is ended by a delete at 30 s.
+func TestProbeOnlyNearTheTimeOfLease(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx := t.Context()
+		storage := &timedReads{Backend: newStorage(t)}
+		lessor := New(storage)
+		go lessor.Run(ctx)
+		synctest.Wait()
+		start := time.Now()
+		grant(ctx, t, lessor, 30)
+		sleepUntil(t, start, 45*time.Second)
+		var got []time.Duration
+		for _, at := range storage.at {
+			got = append(got, at.Sub(start))
+		}
+		want := []time.Duration{25 * time.Second, 26 * time.Second, 27 * time.Second, 28 * time.Second, 29 * time.Second}
+		if diff := cmp.Diff(want, got); diff != "" {
+			t.Errorf("reads of the storage, after the grant of the lease (-want +got):\n%s", diff)
+		}
+	})
+}
+
+// A renewal comes between the moment the lease is taken for ended and the
+// moment its end is put off after an outage. The lease keeps the time of the
+// renewal: 60 s from it, and not the rest of the 5 s after the outage.
+func TestHoldLeavesRenewedLeaseItsTime(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx := t.Context()
+		lessor := New(newStorage(t))
+		id := grant(ctx, t, lessor, 60)
+		taken := expiring{id: id, revision: lessor.leases[id].revision}
+		lessor.storageFailed(ctx, errDown)
+		if _, err := lessor.Renew(ctx, id); err != nil {
+			t.Fatal(err)
+		}
+		if !lessor.hold(taken) {
+			t.Error("the lease is not held right after the outage")
+		}
+		if left := time.Until(lessor.leases[id].deadline); left != 60*time.Second {
+			t.Errorf("the renewed lease has %s left, want 60s", left)
+		}
 	})
 }
