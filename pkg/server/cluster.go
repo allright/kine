@@ -6,8 +6,6 @@ import (
 	"strings"
 
 	"go.etcd.io/etcd/api/v3/etcdserverpb"
-	"go.etcd.io/etcd/api/v3/v3rpc/rpctypes"
-	"go.etcd.io/etcd/client/pkg/v3/types"
 	"google.golang.org/grpc/metadata"
 )
 
@@ -22,58 +20,26 @@ func (s *KVServerBridge) MemberRemove(context.Context, *etcdserverpb.MemberRemov
 	return nil, errors.New("member remove is not supported")
 }
 
-// MemberUpdate remembers the peer addresses of the only member until kine is
-// restarted. They mean nothing to kine: there are no peers to talk to.
-func (s *KVServerBridge) MemberUpdate(ctx context.Context, r *etcdserverpb.MemberUpdateRequest) (*etcdserverpb.MemberUpdateResponse, error) {
-	// the only member has the number 0, the one in the response headers
-	if r.ID != 0 {
-		return nil, rpctypes.ErrGRPCMemberNotFound
-	}
-	// the etcd server leaves this check to its client; a client of another kind
-	// would otherwise get its bad addresses back from the list of members
-	if _, err := types.NewURLs(r.PeerURLs); err != nil {
-		return nil, rpctypes.ErrGRPCMemberBadURLs
-	}
-
-	s.peerURLsMu.Lock()
-	s.peerURLs = r.PeerURLs
-	s.peerURLsMu.Unlock()
-
-	return &etcdserverpb.MemberUpdateResponse{
-		Header:  &etcdserverpb.ResponseHeader{},
-		Members: s.members(ctx),
-	}, nil
+func (s *KVServerBridge) MemberUpdate(context.Context, *etcdserverpb.MemberUpdateRequest) (*etcdserverpb.MemberUpdateResponse, error) {
+	return nil, errors.New("member update is not supported")
 }
 
 func (s *KVServerBridge) MemberList(ctx context.Context, r *etcdserverpb.MemberListRequest) (*etcdserverpb.MemberListResponse, error) {
+	listenURL := authorityURL(ctx, s.limited.scheme)
 	return &etcdserverpb.MemberListResponse{
-		Header:  &etcdserverpb.ResponseHeader{},
-		Members: s.members(ctx),
+		Header: &etcdserverpb.ResponseHeader{},
+		Members: []*etcdserverpb.Member{
+			{
+				Name:       "kine",
+				ClientURLs: []string{listenURL},
+				PeerURLs:   []string{listenURL},
+			},
+		},
 	}, nil
 }
 
 func (s *KVServerBridge) MemberPromote(context.Context, *etcdserverpb.MemberPromoteRequest) (*etcdserverpb.MemberPromoteResponse, error) {
 	return nil, errors.New("member promote is not supported")
-}
-
-// members returns the only member, the server itself. Until it is given peer
-// addresses, they are the address that the client connected to.
-func (s *KVServerBridge) members(ctx context.Context) []*etcdserverpb.Member {
-	s.peerURLsMu.Lock()
-	peerURLs := s.peerURLs
-	s.peerURLsMu.Unlock()
-
-	listenURL := authorityURL(ctx, s.limited.scheme)
-	if len(peerURLs) == 0 {
-		peerURLs = []string{listenURL}
-	}
-	return []*etcdserverpb.Member{
-		{
-			Name:       "kine",
-			ClientURLs: []string{listenURL},
-			PeerURLs:   peerURLs,
-		},
-	}
 }
 
 // authorityURL returns the URL of the authority (host) that the client connected to.
