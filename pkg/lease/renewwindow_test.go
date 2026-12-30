@@ -56,3 +56,46 @@ func TestLeaseHasWindowWhenItsTimeComesRightAfterOutage(t *testing.T) {
 		wantWindowAfter(ctx, t, storage, start, back, id)
 	})
 }
+
+// twoLessorsInOutage runs two lessors on one storage, which is down from 3 s
+// to 11.9 s, and a lease of 10 s granted by the first. The second ends it at
+// 12 s, after its grace period, unless it knows of the outage.
+func twoLessorsInOutage(ctx context.Context, t *testing.T) (second *Lessor, storage *outage, start time.Time, id int64) {
+	t.Helper()
+	storage = &outage{Backend: newStorage(t)}
+	first := runLessor(ctx, storage)
+	second = runLessor(ctx, storage)
+	start = time.Now()
+	id = grant(ctx, t, first, 10)
+	downFor(t, storage, start, 3*time.Second, 11900*time.Millisecond)
+	return second, storage, start, id
+}
+
+// Two lessors lose the storage. The granter has tried to end the lease
+// during the outage and leaves it time for a renewal; the other one, whose
+// time comes right after the outage, leaves it the same time.
+func TestOtherLessorLeavesWindowAfterOutage(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx := t.Context()
+		_, storage, start, id := twoLessorsInOutage(ctx, t)
+		wantWindowAfter(ctx, t, storage, start, 11900*time.Millisecond, id)
+	})
+}
+
+// A client that lives renews its lease half a second after the storage is
+// back, through the lessor that has not granted it, and keeps it.
+func TestLeaseRenewedRightAfterOutageIsKeptByBothLessors(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx := t.Context()
+		second, storage, start, id := twoLessorsInOutage(ctx, t)
+		sleepUntil(t, start, 12400*time.Millisecond)
+		if ttl, err := second.Renew(ctx, id); err != nil || ttl != 10 {
+			t.Fatalf("renewal at 12.4 s: time to live %d, error %v; want 10", ttl, err)
+		}
+		// 10 s from the renewal
+		sleepUntil(t, start, 22400*time.Millisecond-time.Millisecond)
+		if stored(ctx, t, storage.Backend, id) == nil {
+			t.Error("the lease renewed at 12.4 s is gone before 22.4 s")
+		}
+	})
+}
