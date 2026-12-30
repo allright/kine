@@ -10,6 +10,8 @@ import (
 	"time"
 
 	"github.com/k3s-io/kine/pkg/server"
+	"github.com/sirupsen/logrus"
+	logtest "github.com/sirupsen/logrus/hooks/test"
 )
 
 // A lease that is not renewed lives its time to live and is ended within
@@ -405,6 +407,27 @@ func TestTickStopsWhenDeletesFail(t *testing.T) {
 		time.Sleep(3500 * time.Millisecond)
 		if n := tries.Load(); n != 2 {
 			t.Errorf("%d deletes tried in the tick, want 2", n)
+		}
+	})
+}
+
+// While the keys cannot be read the log says so once, not every second.
+func TestFailedReadOfKeysIsLoggedOnce(t *testing.T) {
+	hook := logtest.NewLocal(logrus.StandardLogger())
+	defer logrus.StandardLogger().ReplaceHooks(logrus.LevelHooks{})
+	synctest.Test(t, func(t *testing.T) {
+		storage := &faulty{Backend: newStorage(t)}
+		storage.down.Store(true)
+		run(t, storage)
+		time.Sleep(30 * time.Second)
+		warnings := 0
+		for _, entry := range hook.AllEntries() {
+			if entry.Level == logrus.WarnLevel {
+				warnings++
+			}
+		}
+		if warnings != 1 {
+			t.Errorf("%d warnings in 30 s of a storage that is down, want 1", warnings)
 		}
 	})
 }
