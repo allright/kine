@@ -1,12 +1,19 @@
 package server
 
 import (
+	"bytes"
 	"context"
 
 	"github.com/sirupsen/logrus"
 	"go.etcd.io/etcd/api/v3/etcdserverpb"
 	"go.etcd.io/etcd/api/v3/mvccpb"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 )
+
+// maxDeleteAttempts bounds how often a plain delete of a key that others keep
+// writing is tried.
+const maxDeleteAttempts = 10
 
 func isDelete(txn *etcdserverpb.TxnRequest) (int64, []string, bool, bool, bool) {
 	// compare on mod with optional get on failure
@@ -42,6 +49,34 @@ func isDelete(txn *etcdserverpb.TxnRequest) (int64, []string, bool, bool, bool) 
 		}
 	}
 	return 0, nil, false, false, false
+}
+
+// DeleteRange deletes a single key without any condition. The key must not be
+// empty: backends take that for all keys.
+func (l *LimitedServer) DeleteRange(ctx context.Context, r *etcdserverpb.DeleteRangeRequest) (*etcdserverpb.DeleteRangeResponse, error) {
+	// redirect apiserver delete to the substitute compact revision key: kine
+	// keeps its own compact revision under the original one
+	if bytes.Equal(r.Key, compactRevKey) {
+		r.Key = compactRevAPI
+	}
+
+	for range maxDeleteAttempts {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		resp, err := l.deleteSingle(ctx, string(r.Key), 0, r.PrevKv, true)
+		if err != nil {
+			return nil, err
+		}
+		if resp.Succeeded {
+			return resp.Responses[0].GetResponseDeleteRange(), nil
+		}
+		if resp.Responses[0].GetResponseRange().Count == 0 {
+			return &etcdserverpb.DeleteRangeResponse{Header: resp.Header}, nil
+		}
+		// the key was written between the read and the delete: try again
+	}
+	return nil, status.Errorf(codes.Unavailable, "etcdserver: key was written during each of %d attempts to delete it", maxDeleteAttempts)
 }
 
 func (l *LimitedServer) delete(ctx context.Context, keys []string, revision int64, prevKV, getOnFailure bool) (*etcdserverpb.TxnResponse, error) {

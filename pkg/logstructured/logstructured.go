@@ -23,6 +23,7 @@ type Log interface {
 	DbSize(ctx context.Context) (int64, error)
 	Compact(ctx context.Context, revision int64) (int64, error)
 	HealthKey() bool
+	server.RevisionWaiter
 }
 
 type LogStructured struct {
@@ -243,16 +244,8 @@ func (l *LogStructured) Watch(ctx context.Context, revision int64) server.WatchR
 		revision--
 	}
 
-	var batch server.EventBatch
-	var err error
-
-	if revision == 0 {
-		wr.CurrentRevision, err = l.CurrentRevision(ctx)
-		batch.CurrentRev = wr.CurrentRevision
-	} else {
-		batch, err = l.log.After(ctx, "", "", revision, 0)
-		wr.CurrentRevision = batch.CurrentRev
-	}
+	batch, err := l.catchUp(ctx, revision)
+	wr.CurrentRevision = batch.CurrentRev
 
 	if err != nil {
 		if !errors.Is(err, context.Canceled) {
@@ -278,7 +271,9 @@ func (l *LogStructured) Watch(ctx context.Context, revision int64) server.WatchR
 
 	result <- batch
 
-	rev := wr.CurrentRevision
+	// The stream goes on from the border of the catch-up. A watch that starts
+	// above it wants nothing below its own start either.
+	rev := max(wr.CurrentRevision, revision)
 	go func() {
 		defer cancel()
 		defer close(result)
@@ -294,6 +289,52 @@ func (l *LogStructured) Watch(ctx context.Context, revision int64) server.WatchR
 	}()
 
 	return wr
+}
+
+// catchUp returns the events after revision that the stream of the log will
+// not bring any more, and in CurrentRev the revision the stream goes on from.
+// The caller has subscribed to the stream already.
+func (l *LogStructured) catchUp(ctx context.Context, revision int64) (server.EventBatch, error) {
+	// A watch without a start revision gets the events above the current
+	// revision and waits for nothing: a row that commits late below that
+	// revision is not among the events it asked for. The revision is read
+	// from the database: the poll loop, which runs since the start of the
+	// log, may not have seen the last row of another server yet.
+	if revision == 0 {
+		rev, err := l.log.CurrentRevision(ctx, false)
+		return server.EventBatch{CurrentRev: rev}, err
+	}
+	// The settled revision is the border between the two sources. Up to it the
+	// database has every row, so the catch-up is complete; everything above it
+	// has not been sent yet and comes by the stream, since the subscription was
+	// made before the border was read. Rows above it that the database shows
+	// already are left to the stream: read here as well they would arrive
+	// twice, and ahead of a lower revision that commits late.
+	settled, err := l.log.SettledRevision(ctx)
+	if err != nil {
+		return server.EventBatch{CurrentRev: settled}, err
+	}
+	batch, err := l.log.After(ctx, "", "", revision, 0)
+	for len(batch.Events) > 0 && batch.Events[len(batch.Events)-1].KV.ModRevision > settled {
+		batch.Events = batch.Events[:len(batch.Events)-1]
+	}
+	batch.CurrentRev = settled
+	return batch, err
+}
+
+// WaitSettled returns when the log has sent the events of every revision up to rev.
+func (l *LogStructured) WaitSettled(ctx context.Context, rev int64) error {
+	return l.log.WaitSettled(ctx, rev)
+}
+
+// SettledRevision returns the settled revision of the log.
+func (l *LogStructured) SettledRevision(ctx context.Context) (int64, error) {
+	return l.log.SettledRevision(ctx)
+}
+
+// StoredRevision returns the highest revision the storage of the log holds now.
+func (l *LogStructured) StoredRevision(ctx context.Context) (int64, error) {
+	return l.log.StoredRevision(ctx)
 }
 
 func (l *LogStructured) DbSize(ctx context.Context) (int64, error) {

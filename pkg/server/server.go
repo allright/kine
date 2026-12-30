@@ -1,6 +1,7 @@
 package server
 
 import (
+	"sync"
 	"time"
 
 	"go.etcd.io/etcd/api/v3/etcdserverpb"
@@ -13,6 +14,10 @@ import (
 type KVServerBridge struct {
 	emulatedETCDVersion string
 	limited             *LimitedServer
+	lessor              Lessor
+
+	peerURLsMu sync.Mutex
+	peerURLs   []string // peer addresses given by MemberUpdate
 
 	// we want compile errors if new methods are added
 	etcdserverpb.UnsafeLeaseServer
@@ -22,12 +27,20 @@ type KVServerBridge struct {
 	etcdserverpb.UnsafeMaintenanceServer
 }
 
-func New(backend Backend, scheme string, notifyInterval time.Duration, emulatedETCDVersion string) *KVServerBridge {
+func New(backend Backend, lessor Lessor, scheme string, notifyInterval time.Duration, emulatedETCDVersion string) *KVServerBridge {
+	// only a backend that hands out events in the order of revisions has it
+	var waiter RevisionWaiter
+	if ordered, ok := backend.(RevisionWaiter); ok {
+		waiter = ordered
+	}
 	return &KVServerBridge{
 		emulatedETCDVersion: emulatedETCDVersion,
+		lessor:              lessor,
 		limited: &LimitedServer{
 			notifyInterval: notifyInterval,
 			backend:        backend,
+			waiter:         waiter,
+			lessor:         lessor,
 			scheme:         scheme,
 		},
 	}
