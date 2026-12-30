@@ -5,7 +5,7 @@ import (
 	"testing/synctest"
 	"time"
 
-	"github.com/k3s-io/kine/pkg/logstructured/internal/fakedb"
+	"github.com/k3s-io/kine/pkg/logstructured/fakedb"
 	"github.com/k3s-io/kine/pkg/server"
 )
 

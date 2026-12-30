@@ -5,7 +5,7 @@ import (
 	"testing/synctest"
 	"time"
 
-	"github.com/k3s-io/kine/pkg/logstructured/internal/fakedb"
+	"github.com/k3s-io/kine/pkg/logstructured/fakedb"
 )
 
 // TestNoticeOfPassedRevisionMakesNoQuery: a notice of a write comes for the

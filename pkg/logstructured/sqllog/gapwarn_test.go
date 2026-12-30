@@ -7,7 +7,7 @@ import (
 	"time"
 
 	"github.com/google/go-cmp/cmp"
-	"github.com/k3s-io/kine/pkg/logstructured/internal/fakedb"
+	"github.com/k3s-io/kine/pkg/logstructured/fakedb"
 	"github.com/sirupsen/logrus"
 	logtest "github.com/sirupsen/logrus/hooks/test"
 )
