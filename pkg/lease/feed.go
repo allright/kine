@@ -18,9 +18,13 @@ const listPageSize = 1000
 // leases in the storage: an event it did not get is made up for by then.
 const reconcileInterval = time.Minute
 
+// errWatchEnded marks the end of the watch: the leases are read again, but
+// the storage has failed no request.
+var errWatchEnded = errors.New("the watch of the storage has ended")
+
 // errWatchClosed is why the lessor reads the leases again after the storage
 // has closed the watch.
-var errWatchClosed = errors.New("the watch of the storage was closed")
+var errWatchClosed = errors.New("it was closed")
 
 // runFeed keeps what the lessor knows of the leases the same as what is in
 // the storage, until the context is done. Nothing but the context ends it:
@@ -65,7 +69,7 @@ func (l *Lessor) follow(ctx context.Context) error {
 	defer cancel()
 	watch := l.storage.Watch(ctx, revision+1)
 	if watch.CompactRevision != 0 {
-		return server.ErrCompacted
+		return watchEnded(server.ErrCompacted)
 	}
 	reconcile := time.NewTicker(reconcileInterval)
 	defer reconcile.Stop()
@@ -79,10 +83,10 @@ func (l *Lessor) follow(ctx context.Context) error {
 			}
 			l.confirmAllOrphans()
 		case err := <-watch.Errorc:
-			return err
+			return watchEnded(err)
 		case batch, ok := <-watch.Eventc:
 			if !ok {
-				return errWatchClosed
+				return watchEnded(errWatchClosed)
 			}
 			for _, event := range batch.Events {
 				l.apply(event)
@@ -90,6 +94,11 @@ func (l *Lessor) follow(ctx context.Context) error {
 			l.advance(lastRevision(batch))
 		}
 	}
+}
+
+// watchEnded returns the error of a watch that has ended for the cause.
+func watchEnded(cause error) error {
+	return fmt.Errorf("%w: %w", errWatchEnded, cause)
 }
 
 // readAll makes what the lessor knows the same as the leases in the

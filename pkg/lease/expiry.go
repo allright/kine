@@ -13,13 +13,6 @@ import (
 // before it asks again.
 const retryInterval = time.Second
 
-// renewWindow is how long a lease, whose time came while the storage was
-// down, is left for a renewal once the storage answers again: its holder
-// could not renew it during the outage either. A client that lives renews
-// within a second; a dead one keeps the others waiting for this long.
-// etcd extends its leases the same way when the leader changes.
-const renewWindow = 5 * time.Second
-
 // requestTimeout is how long the lessor waits for the answer of the storage
 // to one request. A storage that does not answer at all must not stop the
 // lessor: the request is given up and sent again.
@@ -172,27 +165,28 @@ func (l *Lessor) endedSince(id, revision int64) bool {
 }
 
 // runExpiry ends the leases whose time is up, until the context is done.
+// While the time of one is near it probes the storage, see probe.
 func (l *Lessor) runExpiry(ctx context.Context) {
+	// asked is when the storage was last sent a request from here
+	var asked time.Time
 	for {
 		expired, wait, queued := l.takeDue()
-		for i, e := range expired {
-			if e.orphaned {
-				l.confirmLater(e.id)
-				continue
-			}
-			if !l.end(ctx, e) {
-				// the storage is down: the others do not ask it as well
-				l.putOff(expired[i+1:])
-				break
-			}
-		}
 		if len(expired) > 0 {
+			if l.endEach(ctx, expired) {
+				asked = time.Now()
+			}
 			// ending them took time: look at the queue again
 			continue
 		}
 		var timer <-chan time.Time
 		if queued {
-			timer = time.After(wait)
+			untilProbe := max(wait-renewWindow, time.Until(asked.Add(retryInterval)))
+			if untilProbe <= 0 {
+				asked = time.Now()
+				l.probe(ctx)
+				continue
+			}
+			timer = time.After(min(wait, untilProbe))
 		}
 		select {
 		case <-ctx.Done():
@@ -201,6 +195,27 @@ func (l *Lessor) runExpiry(ctx context.Context) {
 		case <-timer:
 		}
 	}
+}
+
+// endEach ends the leases one after another, until the storage does not
+// answer. It tells whether the storage was asked.
+func (l *Lessor) endEach(ctx context.Context, expired []expiring) (asked bool) {
+	for i, e := range expired {
+		if e.orphaned {
+			l.confirmLater(e.id)
+			continue
+		}
+		if l.hold(e) {
+			continue
+		}
+		asked = true
+		if !l.end(ctx, e) {
+			// the storage is down: the others do not ask it as well
+			l.putOff(expired[i+1:])
+			break
+		}
+	}
+	return asked
 }
 
 // takeDue takes the leases whose time is up out of the queue. With none of
@@ -272,7 +287,7 @@ func (l *Lessor) enqueue(entry due) {
 // the lease. A lease the storage was down for is not ended but asked
 // about, see reprieve. It tells whether the storage has answered.
 func (l *Lessor) end(ctx context.Context, e expiring) (answered bool) {
-	if e.missed {
+	if e.missed || l.isDown() {
 		return l.reprieve(ctx, e)
 	}
 	request, cancel := withDeadline(ctx)
@@ -312,67 +327,6 @@ func (l *Lessor) renewed(id int64, record *server.KeyValue) {
 		return
 	}
 	l.restart(id, ttl, record.ModRevision)
-}
-
-// reprieve asks the storage, which was down when the lease was to be ended,
-// for the record of the lease instead of deleting it. While the storage
-// does not answer, the lease is asked about again after the retry interval.
-// Once it answers, a lease that was renewed elsewhere has its whole time to
-// live, and any other is ended only after the time for a renewal. An
-// outage after that time gives it once more, an outage within it does not:
-// a lease nobody renews lives for each outage and that time, no longer.
-func (l *Lessor) reprieve(ctx context.Context, e expiring) (answered bool) {
-	request, cancel := withDeadline(ctx)
-	revision, record, err := l.storage.Get(request, recordKey(e.id), 0, false)
-	cancel()
-	if err != nil {
-		l.storageFailed(ctx, err)
-		l.miss(e)
-		return false
-	}
-	l.storageAnswered()
-	if record == nil {
-		// ended, maybe by the delete of this lessor whose answer was lost
-		l.gone(e.id, revision)
-		l.deleteLater(l.keysOf(e.id))
-		return true
-	}
-	if record.ModRevision != e.revision {
-		l.renewed(e.id, record)
-		return true
-	}
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	if known := l.leases[e.id]; known != nil && known.revision == e.revision {
-		known.missed = false
-		l.schedule(e.id, known, renewWindow)
-	}
-	return true
-}
-
-// putOff has the leases, whose time is up while the storage is down, looked
-// at again after the retry interval, all at one time and without a request
-// for each.
-func (l *Lessor) putOff(expired []expiring) {
-	for _, e := range expired {
-		if e.orphaned {
-			l.confirmLater(e.id)
-			continue
-		}
-		l.miss(e)
-	}
-}
-
-// miss has the lease, which could not be ended because the storage is
-// down, asked about after the retry interval, unless a renewal was seen
-// meanwhile.
-func (l *Lessor) miss(e expiring) {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	if known := l.leases[e.id]; known != nil && known.revision == e.revision {
-		known.missed = true
-		l.schedule(e.id, known, retryInterval)
-	}
 }
 
 // retry has the lease looked at again after the retry interval, unless a

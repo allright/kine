@@ -295,9 +295,9 @@ func (s *silent) List(ctx context.Context, key, end string, limit, revision int6
 	return s.Backend.List(ctx, key, end, limit, revision, keysOnly)
 }
 
-// The storage does not answer the delete of a lease whose time is up. The
-// lessor gives the request up after 10 seconds and asks again a second
-// later: once the storage answers, the lease has its 5 seconds for a
+// The storage does not answer over the end of a lease. The lessor
+// gives a question about the lease up after 10 seconds and asks again a
+// second later: once the storage answers, the lease has its 5 seconds for a
 // renewal and is ended. A request without a deadline would wait for ever
 // and no lease of this kine would end any more.
 func TestExpiryGivesUpSilentStorage(t *testing.T) {
@@ -310,18 +310,18 @@ func TestExpiryGivesUpSilentStorage(t *testing.T) {
 		start := time.Now()
 		id := grant(ctx, t, lessor, 10)
 
-		// the delete sent at 10 s and the question at 21 s get no answer
+		// the probe sent at 6 s and the questions at 11 s and 22 s get no answer
 		sleepUntil(t, start, 5*time.Second)
 		storage.mute.Store(true)
 		sleepUntil(t, start, 25*time.Second)
 		storage.mute.Store(false)
-		sleepUntil(t, start, 37*time.Second-time.Millisecond)
+		sleepUntil(t, start, 38*time.Second-time.Millisecond)
 		if stored(ctx, t, inner, id) == nil {
-			t.Fatal("the lease is gone before 37 s: the question sent at 21 s is given up at 31 s and sent again at 32 s, and the lease has 5 s from its answer")
+			t.Fatal("the lease is gone before 38 s: the question sent at 22 s is given up at 32 s and sent again at 33 s, and the lease has 5 s from its answer")
 		}
-		sleepUntil(t, start, 37*time.Second+time.Millisecond)
+		sleepUntil(t, start, 38*time.Second+time.Millisecond)
 		if stored(ctx, t, inner, id) != nil {
-			t.Error("the lease is still there after 37 s: the lessor waits for the answer the storage never gave")
+			t.Error("the lease is still there after 38 s: the lessor waits for the answer the storage never gave")
 		}
 	})
 }

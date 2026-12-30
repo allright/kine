@@ -2,6 +2,7 @@ package server_test
 
 import (
 	"context"
+	"errors"
 	"slices"
 	"testing"
 
@@ -139,5 +140,22 @@ func TestSortedRangeAsksStorageForHighestRevision(t *testing.T) {
 	}
 	if !slices.Equal(settled.waited, []int64{last}) {
 		t.Errorf("the read has waited for the settled revisions %v, want [%d]", settled.waited, last)
+	}
+}
+
+// The storage does not tell its highest revision. The read of the queue of a
+// mutex fails with that error: it does not wait for some other revision, and
+// does not answer with a queue that may lack a rival.
+func TestSortedRangeFailsWithoutHighestRevision(t *testing.T) {
+	down := errors.New("storage is down")
+	settled := &settledStub{settled: 1, storedErr: down}
+	kv := server.New(ordered(memoryBackend(t), settled), &askedLessor{}, "", 0, "")
+
+	resp, err := kv.Range(t.Context(), oldestRange(lockPrefix))
+	if !errors.Is(err, down) {
+		t.Errorf("answer %v, error %v; want the error %v", resp, err, down)
+	}
+	if len(settled.waited) != 0 {
+		t.Errorf("the read has waited for the settled revisions %v, want no wait", settled.waited)
 	}
 }

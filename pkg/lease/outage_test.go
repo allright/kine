@@ -78,9 +78,9 @@ func TestStorageOutageIsReportedOnceAndAskedOncePerSecond(t *testing.T) {
 
 		sleepUntil(t, start, 64*time.Second+500*time.Millisecond)
 		// the lease of the keys from 6 s to 64 s: 59 questions; the leases
-		// from 10 s to 64 s: 55 tries, a delete and then questions
-		if requests := storage.requests.Load(); requests != 114 {
-			t.Errorf("%d requests were sent to the storage while it was down, want 114", requests)
+		// from 10 s to 64 s: 55 questions; the probes from 6 s to 9 s: 4
+		if requests := storage.requests.Load(); requests != 118 {
+			t.Errorf("%d requests were sent to the storage while it was down, want 118", requests)
 		}
 		const back = "The storage answers the lessor again after 59s"
 		want := []string{"The storage has failed a request of the lessor: leases are not ended and their keys are not deleted until it answers, it is asked again every 1s: storage is down"}
@@ -185,11 +185,10 @@ func TestLeaseRenewedAfterOutageIsKept(t *testing.T) {
 	})
 }
 
-// A lease nobody renews, and a second outage after the first. An outage
-// that is over before the time for a renewal is up gives no time more: the
-// lease is ended at 96 s. An outage over that moment does, once: the lease
-// could neither be ended nor renewed, and is ended 5 s after the storage
-// answers again. A dead lease lives for each outage and 5 s, no longer.
+// A lease nobody renews, and a second outage after the first. The holder has
+// 5 s after each of them, whether the second is over before the time after
+// the first is up or not. The time is not added up: a dead lease lives until
+// 5 s after the last outage, no longer.
 func TestOutagesInRowDoNotKeepDeadLease(t *testing.T) {
 	cases := []struct {
 		name        string
@@ -197,7 +196,8 @@ func TestOutagesInRowDoNotKeepDeadLease(t *testing.T) {
 		wantEndedAt time.Duration
 		why         string
 	}{
-		{"second outage before the time for a renewal is up", 92500 * time.Millisecond, 93500 * time.Millisecond, 96 * time.Second, "5 s after the first outage"},
+		// probed at 94 s, the first answer after the second outage
+		{"second outage before the time for a renewal is up", 92500 * time.Millisecond, 93500 * time.Millisecond, 99 * time.Second, "5 s after the second outage"},
 		// asked at 101 s, the first answer after the second outage
 		{"second outage over the end of the time for a renewal", 94500 * time.Millisecond, 100500 * time.Millisecond, 106 * time.Second, "5 s after the second outage"},
 	}

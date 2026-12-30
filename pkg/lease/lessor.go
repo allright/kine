@@ -105,9 +105,15 @@ type Lessor struct {
 	unconfirmed map[int64]struct{}
 	// sweep tells the sweep that it has work.
 	sweep chan struct{}
-	// downSince is when the storage has failed a request of the lessor and
-	// has answered none since; zero while it answers.
+	// down tells that the storage has failed a request of the lessor and has
+	// answered none since.
+	down bool
+	// downSince is when the trouble with the storage the log has a line of has
+	// begun, an outage or the end of the watch; zero when it is over.
 	downSince time.Time
+	// heldUntil is the end of the time for renewals after the last outage:
+	// no lease is ended before it.
+	heldUntil time.Time
 	// orphaned are the leases ended by another kine that had keys then,
 	// with the time at which the lessor looks at what is left of them.
 	orphaned map[int64]time.Time
@@ -200,6 +206,7 @@ func (l *Lessor) Renew(ctx context.Context, id int64) (int64, error) {
 	for range renewAttempts {
 		_, record, err := l.storage.Get(ctx, key, 0, false)
 		if err != nil {
+			l.storageFailed(ctx, err)
 			return 0, err
 		}
 		if record == nil {
@@ -212,8 +219,10 @@ func (l *Lessor) Renew(ctx context.Context, id int64) (int64, error) {
 		// the condition keeps a lease that was revoked meanwhile from coming back
 		revision, _, renewed, err := l.storage.Update(ctx, key, record.Value, record.ModRevision, 0)
 		if err != nil {
+			l.storageFailed(ctx, err)
 			return 0, err
 		}
+		l.storageAnswered()
 		if renewed {
 			// not left to the watch: its event may be late, and the lessor
 			// would try to end the lease at the revision before the renewal
