@@ -99,3 +99,19 @@ func TestLeaseRenewedRightAfterOutageIsKeptByBothLessors(t *testing.T) {
 		}
 	})
 }
+
+// The storage is back two seconds before the time of a lease is up, and the
+// lessor has seen that. The lease is not ended when its time comes: its
+// holder has had 2 s for a renewal, not 5.
+func TestLeaseHasWholeWindowWhenOutageIsOverBeforeItsTime(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx := t.Context()
+		storage := &outage{Backend: newStorage(t)}
+		lessor := runLessor(ctx, storage)
+		start := time.Now()
+		id := grant(ctx, t, lessor, 10)
+		const back = 7900 * time.Millisecond
+		downFor(t, storage, start, 3*time.Second, back)
+		wantWindowAfter(ctx, t, storage, start, back, id)
+	})
+}
