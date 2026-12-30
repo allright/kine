@@ -108,6 +108,9 @@ type Lessor struct {
 	// downSince is when the storage has failed a request of the lessor and
 	// has answered none since; zero while it answers.
 	downSince time.Time
+	// heldUntil is the end of the time for renewals after the last outage:
+	// no lease is ended before it.
+	heldUntil time.Time
 	// orphaned are the leases ended by another kine that had keys then,
 	// with the time at which the lessor looks at what is left of them.
 	orphaned map[int64]time.Time

@@ -185,11 +185,10 @@ func TestLeaseRenewedAfterOutageIsKept(t *testing.T) {
 	})
 }
 
-// A lease nobody renews, and a second outage after the first. An outage
-// that is over before the time for a renewal is up gives no time more: the
-// lease is ended at 96 s. An outage over that moment does, once: the lease
-// could neither be ended nor renewed, and is ended 5 s after the storage
-// answers again. A dead lease lives for each outage and 5 s, no longer.
+// A lease nobody renews, and a second outage after the first. The holder has
+// 5 s after each of them, whether the second is over before the time after
+// the first is up or not. The time is not added up: a dead lease lives until
+// 5 s after the last outage, no longer.
 func TestOutagesInRowDoNotKeepDeadLease(t *testing.T) {
 	cases := []struct {
 		name        string
@@ -197,7 +196,8 @@ func TestOutagesInRowDoNotKeepDeadLease(t *testing.T) {
 		wantEndedAt time.Duration
 		why         string
 	}{
-		{"second outage before the time for a renewal is up", 92500 * time.Millisecond, 93500 * time.Millisecond, 96 * time.Second, "5 s after the first outage"},
+		// probed at 94 s, the first answer after the second outage
+		{"second outage before the time for a renewal is up", 92500 * time.Millisecond, 93500 * time.Millisecond, 99 * time.Second, "5 s after the second outage"},
 		// asked at 101 s, the first answer after the second outage
 		{"second outage over the end of the time for a renewal", 94500 * time.Millisecond, 100500 * time.Millisecond, 106 * time.Second, "5 s after the second outage"},
 	}

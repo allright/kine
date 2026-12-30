@@ -38,11 +38,15 @@ func (l *Lessor) storageFailed(ctx context.Context, err error) {
 }
 
 // storageAnswered takes note of a request the storage has answered, and
-// says so in the log when it was down before.
+// says so in the log when it was down before. The holders of the leases could
+// not renew them meanwhile: no lease is ended in the renewWindow from now.
 func (l *Lessor) storageAnswered() {
 	l.mu.Lock()
 	since := l.downSince
 	l.downSince = time.Time{}
+	if !since.IsZero() {
+		l.heldUntil = time.Now().Add(renewWindow)
+	}
 	l.mu.Unlock()
 	if !since.IsZero() {
 		logrus.Infof("The storage answers the lessor again after %s", time.Since(since))
@@ -55,6 +59,22 @@ func (l *Lessor) isDown() bool {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	return !l.downSince.IsZero()
+}
+
+// hold puts the end of a lease, whose time is up soon after an outage, off
+// to the end of the time for renewals. A lease whose time came in the outage
+// is not held but asked about, see reprieve.
+func (l *Lessor) hold(e expiring) (held bool) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	wait := time.Until(l.heldUntil)
+	if e.missed || !l.downSince.IsZero() || wait <= 0 {
+		return false
+	}
+	if known := l.leases[e.id]; known != nil && known.revision == e.revision {
+		l.schedule(e.id, known, wait)
+	}
+	return true
 }
 
 // probe asks the storage for a key, only to see whether it answers. The
@@ -78,9 +98,9 @@ func (l *Lessor) probe(ctx context.Context) {
 // for the record of the lease instead of deleting it. While the storage
 // does not answer, the lease is asked about again after the retry interval.
 // Once it answers, a lease that was renewed elsewhere has its whole time to
-// live, and any other is ended only after the time for a renewal. An
-// outage after that time gives it once more, an outage within it does not:
-// a lease nobody renews lives for each outage and that time, no longer.
+// live, and any other is ended only after the time for a renewal. Another
+// outage before that end gives the time anew from its own end: a lease
+// nobody renews lives until renewWindow after the last of them, no longer.
 func (l *Lessor) reprieve(ctx context.Context, e expiring) (answered bool) {
 	request, cancel := withDeadline(ctx)
 	revision, record, err := l.storage.Get(request, recordKey(e.id), 0, false)

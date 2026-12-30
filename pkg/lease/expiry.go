@@ -205,6 +205,9 @@ func (l *Lessor) endEach(ctx context.Context, expired []expiring) (asked bool) {
 			l.confirmLater(e.id)
 			continue
 		}
+		if l.hold(e) {
+			continue
+		}
 		asked = true
 		if !l.end(ctx, e) {
 			// the storage is down: the others do not ask it as well
