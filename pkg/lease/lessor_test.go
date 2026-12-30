@@ -29,12 +29,12 @@ func TestGrantStoresRecord(t *testing.T) {
 
 func TestGrantChecksTTL(t *testing.T) {
 	lessor := New(newStorage(t))
-	for ttl, wantErr := range map[int64]error{
-		-1: server.ErrLeaseTTLTooLarge, 0: server.ErrLeaseTTLTooLarge, 1 << 30: server.ErrLeaseTTLTooLarge,
-		1: nil, 1<<30 - 1: nil,
+	for ttl, want := range map[int64]codes.Code{
+		-1: codes.InvalidArgument, 0: codes.InvalidArgument, 1 << 30: codes.OutOfRange,
+		1: codes.OK, 1<<30 - 1: codes.OK,
 	} {
-		if _, err := lessor.Grant(t.Context(), ttl); !errors.Is(err, wantErr) {
-			t.Errorf("grant for %d seconds: error %v, want %v", ttl, err, wantErr)
+		if _, err := lessor.Grant(t.Context(), ttl); status.Code(err) != want {
+			t.Errorf("grant for %d seconds: error %v, want the code %v", ttl, err, want)
 		}
 	}
 }

@@ -168,7 +168,7 @@ var (
 )
 
 // FirstLeaseID is the lowest number of a lease kept by a Lessor. A lower
-// number is a lease of the old kind: the time to live, in seconds, of the
+// number is a legacy lease: the time to live, in seconds, of the
 // one key written with it.
 const FirstLeaseID = 1 << 30
 

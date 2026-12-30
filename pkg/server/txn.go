@@ -136,7 +136,7 @@ func (l *LimitedServer) singleKeyTxn(ctx context.Context, t singleKeyTxn) (*etcd
 	return nil, status.Errorf(codes.Unavailable, "etcdserver: key was written during each of %d attempts of the transaction", maxTxnAttempts)
 }
 
-// checkSessionLease also refuses a lease number of the old kind: it is a
+// checkSessionLease also refuses a legacy lease number: it is a
 // time to live, and two sessions under one such number would share their key.
 func (l *LimitedServer) checkSessionLease(ctx context.Context, lease int64) error {
 	if lease != 0 && IsLegacyLease(lease) {

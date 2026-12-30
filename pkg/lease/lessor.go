@@ -18,7 +18,7 @@ var _ server.Lessor = (*Lessor)(nil)
 
 const (
 	// maxTTL keeps a time to live below the lease numbers: a lower number is
-	// a lease of the old kind, the time to live of one key.
+	// a legacy lease, the time to live of one key.
 	maxTTL = server.FirstLeaseID - 1
 	// maxLeases bounds the list every kine reads once a second.
 	maxLeases     = 10_000
@@ -29,6 +29,7 @@ const (
 )
 
 var (
+	errNoTTL         = status.Error(codes.InvalidArgument, "etcdserver: lease TTL must be at least 1 second")
 	errTooManyLeases = status.Error(codes.ResourceExhausted, "etcdserver: too many leases")
 	errNoFreeID      = status.Error(codes.Unavailable, "etcdserver: no free lease ID found")
 	errOvertaken     = status.Error(codes.Unavailable, "etcdserver: lease was written by others at every attempt")
@@ -102,7 +103,10 @@ func (l *Lessor) Run(ctx context.Context) {
 }
 
 func (l *Lessor) Grant(ctx context.Context, ttl int64) (int64, error) {
-	if ttl < 1 || ttl > maxTTL {
+	if ttl < 1 {
+		return 0, errNoTTL
+	}
+	if ttl > maxTTL {
 		return 0, server.ErrLeaseTTLTooLarge
 	}
 	l.mu.Lock()

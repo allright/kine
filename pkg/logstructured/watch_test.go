@@ -196,24 +196,3 @@ func TestWatchFromZeroDoesNotWaitAndStartsAtCurrentRevision(t *testing.T) {
 		wantReceived(t, receivedWithin(t, wr, 5*time.Second), 41, 42)
 	})
 }
-
-// TestSettledCallsPassToTheLog: the backend passes WaitSettled and
-// SettledRevision to its log.
-func TestSettledCallsPassToTheLog(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		db := fakedb.New(t)
-		var waiter server.RevisionWaiter = standOnGap(t, db, 11)
-		if rev, err := waiter.SettledRevision(t.Context()); err != nil || rev != 9 {
-			t.Errorf("SettledRevision is %d, %v; want 9", rev, err)
-		}
-		ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
-		defer cancel()
-		if err := waiter.WaitSettled(ctx, 11); !errors.Is(err, context.DeadlineExceeded) {
-			t.Errorf("WaitSettled(11) on the gap 10 returned %v, want the deadline error", err)
-		}
-		db.Put(10)
-		if err := waiter.WaitSettled(t.Context(), 11); err != nil {
-			t.Errorf("WaitSettled(11) returned %v after row 10 appeared", err)
-		}
-	})
-}

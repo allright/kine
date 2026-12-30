@@ -85,7 +85,7 @@ func Run(ctx context.Context, b server.Backend) {
 				if event.Delete || event.KV == nil || event.KV.Lease <= 0 {
 					continue
 				}
-				// a real lease: the Lessor deletes its keys
+				// a granted lease: the Lessor deletes its keys
 				if !server.IsLegacyLease(event.KV.Lease) {
 					continue
 				}
@@ -112,7 +112,7 @@ func seed(ctx context.Context, b server.Backend, mu *sync.RWMutex, queue workque
 		rev, kvs, err := b.List(ctx, "", "", listPageSize, 0, true)
 		for err == nil && len(kvs) > 0 {
 			for _, kv := range kvs {
-				// a key of a real lease is left to the Lessor
+				// a key of a granted lease is left to the Lessor
 				if kv.Lease > 0 && server.IsLegacyLease(kv.Lease) {
 					expires := save(mu, store, kv)
 					logrus.Tracef("TTL seed key=%v modRev=%v ttl=%v", kv.Key, kv.ModRevision, expires)

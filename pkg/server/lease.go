@@ -19,14 +19,16 @@ func (s *KVServerBridge) LeaseGrant(ctx context.Context, req *etcdserverpb.Lease
 	if req.ID != 0 {
 		return nil, ErrLeaseIDChosenByServer
 	}
-	id, err := s.lessor.Grant(ctx, req.TTL)
+	// etcd raises a time to live to its shortest one as well
+	ttl := max(req.TTL, 1)
+	id, err := s.lessor.Grant(ctx, ttl)
 	if err != nil {
 		return nil, err
 	}
 	return &etcdserverpb.LeaseGrantResponse{
 		Header: &etcdserverpb.ResponseHeader{},
 		ID:     id,
-		TTL:    req.TTL,
+		TTL:    ttl,
 	}, nil
 }
 
