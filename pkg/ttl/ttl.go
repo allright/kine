@@ -85,6 +85,10 @@ func Run(ctx context.Context, b server.Backend) {
 				if event.Delete || event.KV == nil || event.KV.Lease <= 0 {
 					continue
 				}
+				// a granted lease: the Lessor deletes its keys
+				if !server.IsLegacyLease(event.KV.Lease) {
+					continue
+				}
 				kv := event.KV
 				stored := load(&mu, store, kv.Key)
 				if stored == nil || kv.ModRevision > stored.modRevision {
@@ -108,7 +112,8 @@ func seed(ctx context.Context, b server.Backend, mu *sync.RWMutex, queue workque
 		rev, kvs, err := b.List(ctx, "", "", listPageSize, 0, true)
 		for err == nil && len(kvs) > 0 {
 			for _, kv := range kvs {
-				if kv.Lease > 0 {
+				// a key of a granted lease is left to the Lessor
+				if kv.Lease > 0 && server.IsLegacyLease(kv.Lease) {
 					expires := save(mu, store, kv)
 					logrus.Tracef("TTL seed key=%v modRev=%v ttl=%v", kv.Key, kv.ModRevision, expires)
 					queue.AddAfter(kv.Key, expires)
@@ -165,7 +170,10 @@ func handle(ctx context.Context, b server.Backend, mu *sync.RWMutex, queue workq
 
 	mu.Lock()
 	defer mu.Unlock()
-	delete(store, key)
+	// Delete only if not modified.
+	if store[key] == e {
+		delete(store, key)
+	}
 	return true
 }
 
@@ -179,14 +187,10 @@ func save(mu *sync.RWMutex, store map[string]*entry, kv *server.KeyValue) time.D
 	mu.Lock()
 	defer mu.Unlock()
 	expires := time.Duration(kv.Lease) * time.Second
-	if e, ok := store[kv.Key]; ok {
-		// A retried seed may see the same revision again; keep the
-		// original deadline instead of extending the lease.
-		if kv.ModRevision != e.modRevision {
-			e.modRevision = kv.ModRevision
-			e.expiredAt = time.Now().Add(expires)
-		}
-	} else {
+	// A retried seed may see the same revision again; keep the
+	// original deadline instead of extending the lease.
+	// Entry fields are read outside of the lock: replace, do not modify.
+	if e, ok := store[kv.Key]; !ok || kv.ModRevision != e.modRevision {
 		store[kv.Key] = &entry{
 			modRevision: kv.ModRevision,
 			expiredAt:   time.Now().Add(expires),
