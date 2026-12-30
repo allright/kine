@@ -102,10 +102,11 @@ func (b *mortalBackend) Delete(ctx context.Context, key string, revision int64) 
 
 // The poll of the log stands on a missing revision and the wait of an
 // acquire does not end before the deadline of the client. The answer is
-// the error of that deadline, and the key the acquire has written is
-// deleted again: the client does not know its place in the queue and would
-// leave the key in the way of the others. Meanwhile a plain delete of a
-// key and a resign, which let a lock go, are answered at once.
+// the error of that deadline, and the key the acquire has written stays
+// under its lease, as in etcd when a transaction is applied and its answer
+// is lost: the session finds it when it asks again, and it goes with the
+// lease when the session gives up. Meanwhile a plain delete of a key and a
+// resign, which let a lock go, are answered at once.
 func TestCreateTimesOutWhilePollStands(t *testing.T) {
 	backend := memoryBackend(t)
 	held, err := backend.Create(t.Context(), "/lock/held", []byte("held"), 0)
@@ -134,8 +135,8 @@ func TestCreateTimesOutWhilePollStands(t *testing.T) {
 	if len(settled.waited) != 1 {
 		t.Errorf("the acquire has waited for the revisions %v, want one", settled.waited)
 	}
-	if left := stored(t, backend, lockKey); left != nil {
-		t.Errorf("the key of the acquire is left as %+v, want it deleted", left)
+	if left := stored(t, backend, lockKey); left == nil || left.Lease != sessionLease {
+		t.Errorf("the key of the acquire is %+v, want it left under the lease %d", left, sessionLease)
 	}
 
 	if resp, err := kv.DeleteRange(t.Context(), &etcdserverpb.DeleteRangeRequest{Key: []byte("/lock/held")}); err != nil || resp.Deleted != 1 {
@@ -214,9 +215,10 @@ func (b *brokenBackend) List(ctx context.Context, key, end string, limit, revisi
 
 // An acquire has created its key and the storage fails before the answer
 // is whole: at the read of the record of the lease, or at the read of the
-// queue. The client gets the error of the storage, and the key is deleted
-// again: the client does not know that it stands in the queue.
-func TestCreateIsUndoneWhenItCannotBeAnswered(t *testing.T) {
+// queue. The client gets the error of the storage, and the key stays under
+// its lease: nothing says that the lease is gone, and a delete here could
+// take the key from under the same session asking again.
+func TestCreateStaysWhenItCannotBeAnswered(t *testing.T) {
 	cases := map[string]brokenBackend{
 		"the read of the lease record fails": {failRecord: true},
 		"the read of the queue fails":        {failList: true},
@@ -231,8 +233,8 @@ func TestCreateIsUndoneWhenItCannotBeAnswered(t *testing.T) {
 			if !errors.Is(err, errStorageDown) {
 				t.Errorf("answer %v, error %v; want the error of the storage", resp, err)
 			}
-			if left := stored(t, storage, lockKey); left != nil {
-				t.Errorf("the key of the acquire is left as %+v, want it deleted", left)
+			if left := stored(t, storage, lockKey); left == nil || left.Lease != sessionLease {
+				t.Errorf("the key of the acquire is %+v, want it left under the lease %d", left, sessionLease)
 			}
 		})
 	}

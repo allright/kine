@@ -167,11 +167,7 @@ func (l *LimitedServer) checkSessionLease(ctx context.Context, lease int64) erro
 func (l *LimitedServer) createTxn(ctx context.Context, t singleKeyTxn) (*etcdserverpb.TxnResponse, error) {
 	rev, err := l.backend.Create(ctx, t.key, t.put.Value, t.put.Lease)
 	if err == nil {
-		resp, err := l.answerCreate(ctx, t, rev)
-		if err != nil {
-			l.undoCreate(ctx, t.key, rev)
-		}
-		return resp, err
+		return l.answerCreate(ctx, t, rev)
 	}
 	if err != ErrKeyExists {
 		return nil, err
@@ -186,8 +182,19 @@ func (l *LimitedServer) createTxn(ctx context.Context, t singleKeyTxn) (*etcdser
 		return nil, errKeyChanged
 	}
 	// the client takes the create revision of its key from this answer, as
-	// it would from the answer of the create it has not seen
+	// it would from the answer of the create it has not seen: the wait is
+	// for that revision, its place in the queue. The reads of the branch
+	// are made at rev, the revision the key was read at, which is at or
+	// above it; a rival below the create revision is in them, and what is
+	// above it is not the business of this session.
 	if err := l.waiter.WaitSettled(ctx, kv.CreateRevision); err != nil {
+		return nil, err
+	}
+	// the key may be the one an earlier acquire of this session wrote under
+	// a lease that has ended since, and be deleted right now: the lessor
+	// answers from its memory, the record says it. A record that is there
+	// now was there when the key was read: a lease does not come back.
+	if err := l.checkLeaseStored(ctx, t.put.Lease); err != nil {
 		return nil, err
 	}
 	return l.txnResponse(ctx, t, false, rev)
@@ -198,11 +205,22 @@ func (l *LimitedServer) createTxn(ctx context.Context, t singleKeyTxn) (*etcdser
 // the queue. It may learn it only when no row below it can still appear: a
 // rival whose key commits late with a lower revision would otherwise not be
 // in the read of this answer.
+//
+// When the answer fails, at the deadline of the client, at its cancel or at
+// a read, the key stays under its lease, as in etcd when a transaction is
+// applied and its answer is lost: the session finds the key when it asks
+// again, and the key goes with the lease when the session gives up. A
+// delete here could take the key from under that second acquire. Only a
+// key written under a lease that is gone is deleted again: no lessor would
+// do it, and the second acquire of that session is refused as well.
 func (l *LimitedServer) answerCreate(ctx context.Context, t singleKeyTxn, rev int64) (*etcdserverpb.TxnResponse, error) {
 	if err := l.waiter.WaitSettled(ctx, rev); err != nil {
 		return nil, err
 	}
 	if err := l.checkLeaseStored(ctx, t.put.Lease); err != nil {
+		if err == ErrLeaseNotFound {
+			l.undoCreate(ctx, t.key, rev)
+		}
 		return nil, err
 	}
 	return l.txnResponse(ctx, t, true, rev)
@@ -226,16 +244,16 @@ func (l *LimitedServer) checkLeaseStored(ctx context.Context, lease int64) error
 	return nil
 }
 
-// undoCreate deletes the key a transaction has created and gives no answer
-// about: the client does not know its place in the queue, and the key would
-// stand in the way of the others. The client may be gone or out of time, so
-// the delete has a time of its own. A key that is not deleted goes with its
-// lease.
+// undoCreate deletes the key a transaction has created under a lease that
+// has ended meanwhile: the lessor that ended the lease may not have seen
+// the key. The client may be gone or out of time, so the delete has a time
+// of its own. A key that is not deleted is left to the look of the lessors
+// for keys without a lease.
 func (l *LimitedServer) undoCreate(ctx context.Context, key string, rev int64) {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), undoTimeout)
 	defer cancel()
 	if _, _, deleted, err := l.backend.Delete(ctx, key, rev); err != nil || !deleted {
-		logrus.Warnf("key %s created at revision %d by a transaction that was not answered is left to its lease: deleted=%v, err=%v", key, rev, deleted, err)
+		logrus.Warnf("key %s created at revision %d under a lease that has ended is left to the lessor: deleted=%v, err=%v", key, rev, deleted, err)
 	}
 }
 

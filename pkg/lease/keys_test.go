@@ -197,7 +197,8 @@ func (s *unreadable) Get(ctx context.Context, key string, revision int64, keysOn
 
 // The lessor cannot read the record of the lease of a key it does not know
 // the lease of: it does not delete the key, the lease may be alive. It asks
-// again at the next reconcile, and deletes the key when there is no record.
+// again every second, and deletes the key when the storage answers that
+// there is no record.
 func TestOrphanCheckReadFailureKeepsKey(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		ctx := t.Context()
@@ -211,15 +212,15 @@ func TestOrphanCheckReadFailureKeepsKey(t *testing.T) {
 		const key = "/locks/unsure"
 		storage.failing.Store(true)
 		written := putUnder(ctx, t, inner, key, server.FirstLeaseID+7)
-		sleepUntil(t, start, 30*time.Second)
-		storage.failing.Store(false)
-		sleepUntil(t, start, reconcileInterval-time.Millisecond)
+		sleepUntil(t, start, 30*time.Second+500*time.Millisecond)
 		if kv := keyStored(ctx, t, inner, key); kv == nil || kv.ModRevision != written {
-			t.Fatalf("key is %v before the reconcile, want it as written at the revision %d: its lease was not read", kv, written)
+			t.Fatalf("key is %v while its lease cannot be read, want it as written at the revision %d", kv, written)
 		}
-		sleepUntil(t, start, reconcileInterval+time.Millisecond)
+		storage.failing.Store(false)
+		// asked every second since the write
+		sleepUntil(t, start, 31*time.Second+time.Millisecond)
 		if kv := keyStored(ctx, t, inner, key); kv != nil {
-			t.Errorf("key of no lease is still there after the reconcile: %v", kv)
+			t.Errorf("key of no lease is still there a second after its lease could be read: %v", kv)
 		}
 	})
 }

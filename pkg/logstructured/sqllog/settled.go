@@ -110,3 +110,9 @@ func (s *SQLLog) SettledRevision(ctx context.Context) (int64, error) {
 	}
 	return s.settled.wait(ctx, 0)
 }
+
+// StoredRevision returns the highest revision of the database, read from it
+// now, and tells the poll loop to go there.
+func (s *SQLLog) StoredRevision(ctx context.Context) (int64, error) {
+	return s.CurrentRevision(ctx, false)
+}

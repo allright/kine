@@ -58,6 +58,10 @@ type RevisionWaiter interface {
 	// SettledRevision returns the settled revision, once the backend has
 	// read the log that was there when it started.
 	SettledRevision(ctx context.Context) (int64, error)
+	// StoredRevision returns the highest revision the storage holds now.
+	// It is read from the storage itself, not remembered from the last
+	// look: a row written through another server a moment ago is in it.
+	StoredRevision(ctx context.Context) (int64, error)
 }
 
 type Dialect interface {

@@ -4,29 +4,45 @@ import (
 	"context"
 	"maps"
 	"slices"
+	"time"
 )
 
 // runSweep deletes the keys of the ended leases, and asks the storage about
 // the leases of keys the lessor does not know, until the context is done.
+// A lease the storage has not answered about goes back to the queue and is
+// asked about again after the retry interval.
 func (l *Lessor) runSweep(ctx context.Context) {
+	var retry <-chan time.Time
 	for {
 		select {
 		case <-ctx.Done():
 			return
 		case <-l.sweep:
+		case <-retry:
 		}
+		retry = nil
 		doomed, unconfirmed := l.takeSweep()
-		// the storage is down: what is left is looked at again after the
-		// grace period of its lease and at the reconcile
-		if !l.deleteKeys(ctx, doomed) {
-			continue
+		// the storage is down: the keys that are left are looked at again
+		// after the grace period of their lease and at the reconcile
+		if l.deleteKeys(ctx, doomed) {
+			unconfirmed = l.confirmEach(ctx, unconfirmed)
 		}
-		for _, id := range unconfirmed {
-			if !l.confirmOrphans(ctx, id) {
-				break
-			}
+		if len(unconfirmed) > 0 {
+			l.unconfirm(unconfirmed)
+			retry = time.After(retryInterval)
 		}
 	}
+}
+
+// confirmEach asks the storage about the leases one after another and
+// returns the ones that are left when it does not answer.
+func (l *Lessor) confirmEach(ctx context.Context, ids []int64) (left []int64) {
+	for i, id := range ids {
+		if !l.confirmOrphans(ctx, id) {
+			return ids[i:]
+		}
+	}
+	return nil
 }
 
 // deleteLater leaves the keys of an ended lease, with the revision each was
@@ -55,12 +71,19 @@ func (l *Lessor) confirmLater(ids ...int64) {
 	if len(ids) == 0 {
 		return
 	}
+	l.unconfirm(ids)
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.wakeSweep()
+}
+
+// unconfirm puts the leases into the queue of the sweep without waking it.
+func (l *Lessor) unconfirm(ids []int64) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	for _, id := range ids {
 		l.unconfirmed[id] = struct{}{}
 	}
-	l.wakeSweep()
 }
 
 // takeSweep takes what waits for the sweep: the keys to delete, and the

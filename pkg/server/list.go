@@ -141,12 +141,15 @@ func (l *LimitedServer) listSorted(ctx context.Context, key, end string, revisio
 // waits for, committed below it, would never be sent to that watch. So the
 // read is made at the settled revision, once that has reached the highest
 // revision of the storage: every write answered before the read is in it.
+// The highest revision is asked from the storage, not taken from what this
+// server remembers: the client may have written its key through another
+// server, whose rows this one has not seen yet.
 func (l *LimitedServer) settledForRead(ctx context.Context) (int64, error) {
-	current, err := l.backend.CurrentRevision(ctx)
+	stored, err := l.waiter.StoredRevision(ctx)
 	if err != nil {
 		return 0, err
 	}
-	if err := l.waiter.WaitSettled(ctx, current); err != nil {
+	if err := l.waiter.WaitSettled(ctx, stored); err != nil {
 		return 0, err
 	}
 	return l.waiter.SettledRevision(ctx)
