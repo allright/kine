@@ -44,6 +44,9 @@ type lease struct {
 	deadline time.Time
 	// missed says that the storage was down when the lessor tried.
 	missed bool
+	// windows is how many times the lease was given the renewWindow after an
+	// outage since that renewal, see maxWindows.
+	windows int
 }
 
 // due is a time at which a lease has to be looked at. A renewal leaves the

@@ -15,6 +15,12 @@ import (
 // etcd extends its leases the same way when the leader changes.
 const renewWindow = 5 * time.Second
 
+// maxWindows is how many times one lease is given the renewWindow since its
+// last renewal. A storage that fails now and then would otherwise keep the
+// lease of a dead client for as long as it goes on so; a client that lives
+// has renewed by then.
+const maxWindows = 3
+
 // keyFailuresInRow is after how many failed deletes of keys in a row the
 // lessor leaves the rest of them for later: one failure may be of one key,
 // two in a row are of the storage.
@@ -70,7 +76,8 @@ func (l *Lessor) isDown() bool {
 
 // hold puts the end of a lease, whose time is up soon after an outage, off
 // to the end of the time for renewals. A lease whose time came in the outage
-// is not held but asked about, see reprieve.
+// is not held but asked about, see reprieve. A lease that was given the
+// time maxWindows times is not held any more.
 func (l *Lessor) hold(e expiring) (held bool) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -78,9 +85,16 @@ func (l *Lessor) hold(e expiring) (held bool) {
 	if e.missed || wait <= 0 {
 		return false
 	}
-	if known := l.leases[e.id]; known != nil && known.revision == e.revision {
-		l.schedule(e.id, known, wait)
+	known := l.leases[e.id]
+	if known == nil || known.revision != e.revision {
+		// gone or renewed since it was taken out of the queue
+		return true
 	}
+	if known.windows >= maxWindows {
+		return false
+	}
+	known.windows++
+	l.schedule(e.id, known, wait)
 	return true
 }
 
@@ -106,8 +120,9 @@ func (l *Lessor) probe(ctx context.Context) {
 // does not answer, the lease is asked about again after the retry interval.
 // Once it answers, a lease that was renewed elsewhere has its whole time to
 // live, and any other is ended only after the time for a renewal. Another
-// outage before that end gives the time anew from its own end: a lease
-// nobody renews lives until renewWindow after the last of them, no longer.
+// outage before that end gives the time anew from its own end, maxWindows
+// times at most: a lease nobody renews lives until renewWindow after the last
+// of them, no longer, and is ended at once when it has had them all.
 func (l *Lessor) reprieve(ctx context.Context, e expiring) (answered bool) {
 	request, cancel := withDeadline(ctx)
 	revision, record, err := l.storage.Get(request, recordKey(e.id), 0, false)
@@ -132,7 +147,12 @@ func (l *Lessor) reprieve(ctx context.Context, e expiring) (answered bool) {
 	defer l.mu.Unlock()
 	if known := l.leases[e.id]; known != nil && known.revision == e.revision {
 		known.missed = false
-		l.schedule(e.id, known, renewWindow)
+		wait := renewWindow
+		if known.windows >= maxWindows {
+			wait = 0
+		}
+		known.windows++
+		l.schedule(e.id, known, wait)
 	}
 	return true
 }

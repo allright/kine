@@ -305,3 +305,39 @@ func TestHoldLeavesRenewedLeaseItsTime(t *testing.T) {
 		}
 	})
 }
+
+// slowReads is a storage that takes 6 s for the read of one key: every probe
+// of the lessor is given up.
+type slowReads struct {
+	server.Backend
+}
+
+func (s slowReads) Get(ctx context.Context, key string, revision int64, keysOnly bool) (int64, *server.KeyValue, error) {
+	select {
+	case <-time.After(6 * time.Second):
+	case <-ctx.Done():
+		return 0, nil, ctx.Err()
+	}
+	return s.Backend.Get(ctx, key, revision, keysOnly)
+}
+
+// A storage that slow counts as down before every end of the lease. The lease
+// nobody renews is ended all the same, when it was given its 5 s three times.
+func TestSlowStorageDoesNotKeepDeadLeaseForever(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx := t.Context()
+		inner := newStorage(t)
+		lessor := New(slowReads{inner})
+		go lessor.Run(ctx)
+		synctest.Wait()
+		id := grant(ctx, t, lessor, 10)
+		time.Sleep(10*time.Second - time.Millisecond)
+		if stored(ctx, t, inner, id) == nil {
+			t.Fatal("the lease is gone before its time")
+		}
+		time.Sleep(time.Minute)
+		if stored(ctx, t, inner, id) != nil {
+			t.Error("the lease nobody renews is there a minute after its time")
+		}
+	})
+}
