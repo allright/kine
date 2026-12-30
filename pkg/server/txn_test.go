@@ -3,6 +3,7 @@ package server_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"sync"
 	"testing"
 
@@ -20,6 +21,9 @@ const (
 	// sessionLease is the lease of the session that sends the transactions.
 	sessionLease = server.FirstLeaseID + 0x1f
 )
+
+// leaseRecord is where the lessor keeps the lease of the session.
+var leaseRecord = fmt.Sprintf("/kine/leases/%d", sessionLease)
 
 func createdAt(key string, revision int64) []*etcdserverpb.Compare {
 	return []*etcdserverpb.Compare{{
@@ -80,7 +84,7 @@ func memoryBackend(t *testing.T) server.Backend {
 		t.Fatal(err)
 	}
 	// the record the lessor keeps of the lease of the session
-	if _, err := backend.Create(t.Context(), server.LeaseRecordKey(sessionLease), []byte("60"), 0); err != nil {
+	if _, err := backend.Create(t.Context(), leaseRecord, []byte("60"), 0); err != nil {
 		t.Fatal(err)
 	}
 	return backend

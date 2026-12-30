@@ -4,7 +4,6 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
-	"strconv"
 
 	"github.com/k3s-io/kine/pkg/query"
 	"go.etcd.io/etcd/api/v3/v3rpc/rpctypes"
@@ -47,20 +46,15 @@ type Backend interface {
 	Compact(ctx context.Context, revision int64) (int64, error)
 }
 
-// RevisionWaiter is implemented by a backend that hands out events strictly in
-// the order of revisions. The settled revision is the revision up to which
-// every row has been seen and its event sent to watchers; no event at or
-// below it can still appear.
+// RevisionWaiter is implemented by a backend that hands out events strictly
+// in the order of revisions. No event at or below the settled revision can
+// still appear.
 type RevisionWaiter interface {
 	// WaitSettled returns when the settled revision has reached rev.
-	// The only error is the one of the context.
 	WaitSettled(ctx context.Context, rev int64) error
-	// SettledRevision returns the settled revision, once the backend has
-	// read the log that was there when it started.
 	SettledRevision(ctx context.Context) (int64, error)
-	// StoredRevision returns the highest revision the storage holds now.
-	// It is read from the storage itself, not remembered from the last
-	// look: a row written through another server a moment ago is in it.
+	// StoredRevision reads the highest revision from the storage itself: a
+	// row written through another server a moment ago is in it.
 	StoredRevision(ctx context.Context) (int64, error)
 }
 
@@ -173,36 +167,20 @@ var (
 	ErrLeaseTTLTooLarge = rpctypes.ErrGRPCLeaseTTLTooLarge
 )
 
-// FirstLeaseID is the lowest number of a lease that is kept by a Lessor.
-// A lower number is a lease of the old kind: the time to live, in seconds,
-// of the one key written with it.
+// FirstLeaseID is the lowest number of a lease kept by a Lessor. A lower
+// number is a lease of the old kind: the time to live, in seconds, of the
+// one key written with it.
 const FirstLeaseID = 1 << 30
 
-// IsLegacyLease reports whether the lease number is of the old kind.
 func IsLegacyLease(id int64) bool {
 	return id < FirstLeaseID
 }
 
-// Lessor grants leases and keeps them.
 type Lessor interface {
-	// Grant returns the number of a new lease with the time to live, in seconds.
 	Grant(ctx context.Context, ttl int64) (id int64, err error)
-	// Renew starts the time to live of the lease anew and returns it;
-	// it returns 0 for a lease that does not exist.
+	// Renew returns the time to live, 0 for a lease that does not exist.
 	Renew(ctx context.Context, id int64) (ttl int64, err error)
-	// Revoke ends the lease; it returns ErrLeaseNotFound for a lease that
-	// does not exist.
+	// Revoke returns ErrLeaseNotFound for a lease that does not exist.
 	Revoke(ctx context.Context, id int64) error
-	// Exists tells whether the lease is there. An error means that it is
-	// not known, never that the lease is not there.
 	Exists(ctx context.Context, id int64) (bool, error)
-}
-
-// LeaseRecordPrefix is where a Lessor stores the records of its leases: a
-// lease exists while its record does.
-const LeaseRecordPrefix = "/kine/leases/"
-
-// LeaseRecordKey returns the key of the record of the lease.
-func LeaseRecordKey(id int64) string {
-	return LeaseRecordPrefix + strconv.FormatInt(id, 10)
 }

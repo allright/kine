@@ -8,6 +8,7 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/k3s-io/kine/pkg/lease"
 	"github.com/k3s-io/kine/pkg/server"
 	"go.etcd.io/etcd/api/v3/etcdserverpb"
 )
@@ -105,8 +106,8 @@ func TestRetriedAcquireKeepsItsKey(t *testing.T) {
 
 // The lease of a session is ended by another kine while the acquire of the
 // session waits, so the acquire is refused and deletes its key again. The
-// session asks once more while that delete is under way, through a kine
-// whose lessor still remembers the lease. The second acquire is refused
+// session asks once more while that delete is under way, through another
+// kine. The second acquire is refused
 // with ErrLeaseNotFound as well: told that its key stands, the session
 // would take a lock whose key is gone a moment later.
 func TestRetriedAcquireOfEndedLeaseIsRefused(t *testing.T) {
@@ -114,12 +115,12 @@ func TestRetriedAcquireOfEndedLeaseIsRefused(t *testing.T) {
 	held := holdDelete(storage, lockKey)
 	ending := &settledStub{}
 	ending.onWait = func() {
-		if _, _, deleted, err := storage.Delete(context.Background(), server.LeaseRecordKey(sessionLease), 0); err != nil || !deleted {
+		if _, _, deleted, err := storage.Delete(context.Background(), leaseRecord, 0); err != nil || !deleted {
 			t.Errorf("the end of the lease: deleted %v, error %v", deleted, err)
 		}
 	}
-	firstKine := server.New(ordered(held, ending), &askedLessor{exists: true}, "", 0, "")
-	secondKine := server.New(ordered(held, &settledStub{}), &askedLessor{exists: true}, "", 0, "")
+	firstKine := server.New(ordered(held, ending), lease.New(storage), "", 0, "")
+	secondKine := server.New(ordered(held, &settledStub{}), lease.New(storage), "", 0, "")
 
 	first := make(chan error, 1)
 	go func() {

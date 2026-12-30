@@ -8,6 +8,7 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/k3s-io/kine/pkg/lease"
 	"github.com/k3s-io/kine/pkg/server"
 	"go.etcd.io/etcd/api/v3/etcdserverpb"
 )
@@ -153,35 +154,33 @@ func TestCreateTimesOutWhilePollStands(t *testing.T) {
 	}
 }
 
-// The lease of a session is ended by another kine a moment ago, and the
-// lessor of this kine, which has not seen it yet, still says that the
-// lease is there. The acquire is refused with ErrLeaseNotFound and leaves
-// no key: after the wait for the settled revision the record of the lease
-// is read from the storage once, and then the end of the lease is there to
-// see, also when it came during the wait.
+// The lease of a session is ended by another kine a moment ago. The acquire
+// is refused with ErrLeaseNotFound and leaves no key, also when the lease
+// has ended after the acquire has written its key: the lease is asked for
+// once more after the wait for the settled revision.
 func TestTxnRejectsLeaseRevokedMomentAgo(t *testing.T) {
-	for _, when := range []string{"before the acquire", "during the wait for the settled revision"} {
+	for when, wantWaits := range map[string]int{"before the acquire": 0, "during the wait for the settled revision": 1} {
 		t.Run(when, func(t *testing.T) {
 			backend := memoryBackend(t)
 			endLease := func() {
-				if _, _, deleted, err := backend.Delete(context.Background(), server.LeaseRecordKey(sessionLease), 0); err != nil || !deleted {
+				if _, _, deleted, err := backend.Delete(context.Background(), leaseRecord, 0); err != nil || !deleted {
 					t.Errorf("the end of the lease: deleted %v, error %v", deleted, err)
 				}
 			}
 			settled := &settledStub{}
-			if when == "before the acquire" {
+			if wantWaits == 0 {
 				endLease()
 			} else {
 				settled.onWait = endLease
 			}
-			kv := server.New(ordered(backend, settled), &askedLessor{exists: true}, "", 0, "")
+			kv := server.New(ordered(backend, settled), lease.New(backend), "", 0, "")
 
 			resp, err := kv.Txn(t.Context(), acquireTxn(lockKey, sessionLease))
 			if !errors.Is(err, server.ErrLeaseNotFound) {
 				t.Errorf("answer %v, error %v; want %v", resp, err, server.ErrLeaseNotFound)
 			}
-			if len(settled.waited) != 1 {
-				t.Errorf("the acquire has waited for the revisions %v, want one: the lease is read after the wait", settled.waited)
+			if len(settled.waited) != wantWaits {
+				t.Errorf("the acquire has waited for the revisions %v, want %d of them", settled.waited, wantWaits)
 			}
 			if left := stored(t, backend, lockKey); left != nil {
 				t.Errorf("the key of the acquire is left as %+v, want it deleted", left)
@@ -190,18 +189,21 @@ func TestTxnRejectsLeaseRevokedMomentAgo(t *testing.T) {
 	}
 }
 
-// brokenBackend fails the reads a test names: of the record of the lease,
-// or of a range of keys.
+// brokenBackend fails the reads a test names: of the record of the lease
+// once the key is written, or of a range of keys.
 type brokenBackend struct {
 	server.Backend
 	failRecord, failList bool
+	recordReads          int
 }
 
 var errStorageDown = errors.New("storage is down")
 
 func (b *brokenBackend) Get(ctx context.Context, key string, revision int64, keysOnly bool) (int64, *server.KeyValue, error) {
-	if b.failRecord && key == server.LeaseRecordKey(sessionLease) {
-		return 0, nil, errStorageDown
+	if b.failRecord && key == leaseRecord {
+		if b.recordReads++; b.recordReads > 1 {
+			return 0, nil, errStorageDown
+		}
 	}
 	return b.Backend.Get(ctx, key, revision, keysOnly)
 }
@@ -227,7 +229,7 @@ func TestCreateStaysWhenItCannotBeAnswered(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			storage := memoryBackend(t)
 			broken.Backend = storage
-			kv := server.New(ordered(&broken, &settledStub{}), &askedLessor{exists: true}, "", 0, "")
+			kv := server.New(ordered(&broken, &settledStub{}), lease.New(&broken), "", 0, "")
 
 			resp, err := kv.Txn(t.Context(), acquireTxn(lockKey, sessionLease))
 			if !errors.Is(err, errStorageDown) {

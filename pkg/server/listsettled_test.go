@@ -42,7 +42,7 @@ func TestSortedRangeReadsAtSettledRevision(t *testing.T) {
 		{"plain", true, plain, queue, nil},
 		{"sorted at a revision", true, sorted(last), queue, nil},
 		{"sorted without an order of revisions", false, sorted(0), queue, nil},
-		{"sorted over all keys", true, allSorted, append([]string{server.LeaseRecordKey(sessionLease)}, queue...), nil},
+		{"sorted over all keys", true, allSorted, append([]string{leaseRecord}, queue...), nil},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

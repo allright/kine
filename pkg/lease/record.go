@@ -12,7 +12,7 @@ import (
 // A lease exists while its record does: the key recordPrefix + number, the
 // value its time to live in seconds.
 const (
-	recordPrefix = server.LeaseRecordPrefix
+	recordPrefix = "/kine/leases/"
 	recordEnd    = "/kine/leases0"
 )
 
@@ -38,7 +38,7 @@ func recordID(key string) (id int64, ok bool) {
 }
 
 func recordKey(id int64) string {
-	return server.LeaseRecordKey(id)
+	return recordPrefix + strconv.FormatInt(id, 10)
 }
 
 func recordValue(ttl int64) []byte {
