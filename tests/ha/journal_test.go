@@ -20,6 +20,15 @@ const (
 	// client, and its answer has come.
 	txnSent     kind = "txn-sent"
 	txnAnswered kind = "txn-answered"
+	// ready: the session of the attempt is made, and the attempt waits at
+	// the gate of its client before it calls Lock.
+	ready kind = "ready"
+	// timedOut: a call of Lock has run out of the time the client gave it;
+	// the attempt calls Lock again on the same session.
+	timedOut kind = "timed-out"
+	// queueRead: a read of the queue of the lock was answered by the
+	// server the client sends its reads to, apart from the rest.
+	queueRead kind = "queue-read"
 	// watching: the watch of a waiting client is open at the server: from
 	// here on the client waits for the key before its own to go.
 	watching kind = "watching"

@@ -4,6 +4,7 @@ package ha
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sync"
 	"sync/atomic"
@@ -13,6 +14,7 @@ import (
 	"go.etcd.io/etcd/client/v3/concurrency"
 	"go.uber.org/zap"
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/credentials/insecure"
 )
 
 // A client of the stand takes the mutex with the stock concurrency package
@@ -59,6 +61,19 @@ type contender struct {
 	endpoints []string
 	// ttl is the time to live of the sessions, in seconds.
 	ttl int64
+	// gate, when it is set, holds every attempt after its session is made:
+	// the attempt says ready and calls Lock when the gate is closed.
+	gate chan struct{}
+	// tries are the times the calls of Lock of one attempt get, one after
+	// another on the same session; zero is no limit. A call that runs out
+	// of its time is followed by the next one. Without tries an attempt
+	// calls Lock once, with no limit.
+	tries []time.Duration
+	// reads, when it is set, is the kine the reads of the client go to,
+	// while everything else goes to the endpoints: the worst a client that
+	// knows two servers can meet, its key written through one of them and
+	// the queue read through the other.
+	reads string
 
 	mu       sync.Mutex
 	attempts int
@@ -88,6 +103,9 @@ type attempt struct {
 	ended  bool
 	client *clientv3.Client
 	lease  clientv3.LeaseID
+	// reads is the connection the reads go through, when the client has a
+	// server of its own for them.
+	reads *grpc.ClientConn
 
 	// deadline is when the lease ends for the client, in nanoseconds of
 	// Unix time.
@@ -176,6 +194,13 @@ func (a *attempt) renewOnce(ctx context.Context) (time.Time, error) {
 // journalTxn says when the transaction of the acquire is sent and
 // answered: Lock sends one transaction, and nothing else of a client does.
 func (a *attempt) journalTxn(ctx context.Context, method string, req, reply any, cc *grpc.ClientConn, invoker grpc.UnaryInvoker, opts ...grpc.CallOption) error {
+	if method == "/etcdserverpb.KV/Range" && a.reads != nil {
+		err := a.reads.Invoke(ctx, method, req, reply, opts...)
+		if err == nil {
+			a.say(queueRead, time.Now(), 0, "")
+		}
+		return err
+	}
 	if method != "/etcdserverpb.KV/Txn" {
 		return invoker(ctx, method, req, reply, cc, opts...)
 	}
@@ -219,6 +244,15 @@ func (w *watchStream) RecvMsg(m any) error {
 func (a *attempt) run(ctx context.Context) {
 	defer close(a.finished)
 	defer a.cancel()
+	if a.c.reads != "" {
+		reads, err := grpc.NewClient(a.c.reads, grpc.WithTransportCredentials(insecure.NewCredentials()))
+		if err != nil {
+			a.end(refused, time.Now(), "client of the reads: "+err.Error())
+			return
+		}
+		defer reads.Close()
+		a.reads = reads
+	}
 	client, err := clientv3.New(clientv3.Config{
 		Endpoints: a.c.endpoints, DialTimeout: 5 * time.Second, Logger: zap.NewNop(), Context: ctx,
 		DialOptions: []grpc.DialOption{grpc.WithChainUnaryInterceptor(a.journalTxn), grpc.WithChainStreamInterceptor(a.journalWatch)},
@@ -254,8 +288,17 @@ func (a *attempt) run(ctx context.Context) {
 	}
 	mutex := concurrency.NewMutex(session, lockName)
 
+	if a.c.gate != nil {
+		a.say(ready, time.Now(), 0, "")
+		select {
+		case <-a.c.gate:
+		case <-ctx.Done():
+			a.end(killed, time.Now(), "stopped")
+			return
+		}
+	}
 	a.say(asked, time.Now(), 0, "")
-	err = mutex.Lock(ctx)
+	err = a.lock(ctx, mutex)
 	at := time.Now()
 	if err != nil {
 		a.end(refused, at, err.Error())
@@ -269,6 +312,36 @@ func (a *attempt) run(ctx context.Context) {
 		return
 	}
 	a.hold(ctx, session, mutex)
+}
+
+// lock calls Lock, again on the same session when a call has run out of the
+// time the client gives it, and returns what the last call has returned.
+func (a *attempt) lock(ctx context.Context, mutex *concurrency.Mutex) error {
+	tries := a.c.tries
+	if len(tries) == 0 {
+		tries = []time.Duration{0}
+	}
+	var err error
+	for _, limit := range tries {
+		var ranOut bool
+		if ranOut, err = lockWithin(ctx, mutex, limit); !ranOut {
+			return err
+		}
+		a.say(timedOut, time.Now(), 0, err.Error())
+	}
+	return err
+}
+
+// lockWithin calls Lock with the time given and tells whether the call
+// has failed because the time ran out.
+func lockWithin(ctx context.Context, mutex *concurrency.Mutex, limit time.Duration) (ranOut bool, err error) {
+	if limit <= 0 {
+		return false, mutex.Lock(ctx)
+	}
+	within, cancel := context.WithTimeout(ctx, limit)
+	defer cancel()
+	err = mutex.Lock(within)
+	return err != nil && ctx.Err() == nil && errors.Is(within.Err(), context.DeadlineExceeded), err
 }
 
 // watchDeadline moves the deadline of the lease at every keep alive answer.

@@ -36,7 +36,14 @@ import (
 
 const (
 	postgresImage = "postgres:17-alpine"
-	proxyImage    = "ghcr.io/shopify/toxiproxy:2.12.0"
+	// linuxImage is what a kine binary built for Linux runs in: a release
+	// of kine is not built for every machine the stand runs on.
+	linuxImage = "alpine"
+	// oldEnv is the binary of the old release of kine, built for Linux and
+	// for the processor of the docker of this machine; scripts/test-ha
+	// downloads it and checks its sum.
+	oldEnv     = "KINE_HA_OLD"
+	proxyImage = "ghcr.io/shopify/toxiproxy:2.12.0"
 	// binEnv is a kine binary built elsewhere; without it the stand builds
 	// the tree it is in.
 	binEnv = "KINE_HA_BIN"
@@ -271,7 +278,17 @@ func (d *docker) remove(failed bool) {
 	}
 	failed = failed || d.failures
 	d.mu.Unlock()
-	for _, args := range [][]string{{"rm", "-f", "-v", d.name("pg"), d.name("proxy")}, {"network", "rm", d.name("net")}} {
+	// the containers of the run: the database, the proxy, and every kine
+	// that ran in one
+	remove := []string{"rm", "-f", "-v"}
+	if left, err := dockerCommand("ps", "-aq", "--filter", "label=kine-ha-run="+d.run); err == nil {
+		remove = append(remove, strings.Fields(left)...)
+	}
+	steps := [][]string{{"network", "rm", d.name("net")}}
+	if len(remove) > 3 {
+		steps = [][]string{remove, steps[0]}
+	}
+	for _, args := range steps {
 		if _, err := dockerCommand(args...); err != nil {
 			fmt.Fprintln(os.Stderr, err)
 		}
@@ -360,7 +377,8 @@ func (in input) restore(t testing.TB) {
 	in.call(t, http.MethodPost, "", map[string]any{"enabled": true})
 }
 
-// kine is one kine process.
+// kine is one kine server: a process of this machine, or a container when
+// its binary is built for Linux.
 type kine struct {
 	d      *docker
 	name   string
@@ -368,6 +386,14 @@ type kine struct {
 	listen string
 	dsn    string
 	log    string
+	// args are the flags of the test, after the ones of the stand.
+	args []string
+	// linux, when it is set, is a kine binary for Linux: the server runs
+	// in the container named, and reaches the database by inside, the
+	// address of its input in the network of the containers.
+	linux     string
+	container string
+	inside    string
 
 	mu     sync.Mutex
 	cmd    *exec.Cmd
@@ -379,27 +405,15 @@ func (k *kine) endpoint() string {
 	return k.listen
 }
 
-// start runs the process and waits until it answers.
+// start runs the server and waits until it answers.
 func (k *kine) start(t testing.TB) {
 	t.Helper()
-	log, err := os.OpenFile(k.log, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o644)
-	if err != nil {
-		t.Fatal(err)
+	var exited chan struct{}
+	if k.linux != "" {
+		exited = k.startContainer(t)
+	} else {
+		exited = k.startProcess(t)
 	}
-	defer log.Close()
-	cmd := exec.Command(k.bin, "--endpoint", k.dsn, "--listen-address", k.listen, "--metrics-bind-address", "0")
-	cmd.Stdout, cmd.Stderr = log, log
-	if err := cmd.Start(); err != nil {
-		t.Fatalf("starting %s: %v", k.name, err)
-	}
-	exited := make(chan struct{})
-	go func() {
-		_ = cmd.Wait()
-		close(exited)
-	}()
-	k.mu.Lock()
-	k.cmd, k.exited = cmd, exited
-	k.mu.Unlock()
 	k.d.mu.Lock()
 	k.d.kines[k] = struct{}{}
 	k.d.mu.Unlock()
@@ -423,24 +437,104 @@ func (k *kine) start(t testing.TB) {
 	}
 }
 
+func (k *kine) startProcess(t testing.TB) chan struct{} {
+	t.Helper()
+	log, err := os.OpenFile(k.log, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o644)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer log.Close()
+	args := append([]string{"--endpoint", k.dsn, "--listen-address", k.listen, "--metrics-bind-address", "0"}, k.args...)
+	cmd := exec.Command(k.bin, args...)
+	cmd.Stdout, cmd.Stderr = log, log
+	if err := cmd.Start(); err != nil {
+		t.Fatalf("starting %s: %v", k.name, err)
+	}
+	exited := make(chan struct{})
+	go func() {
+		_ = cmd.Wait()
+		close(exited)
+	}()
+	k.mu.Lock()
+	k.cmd, k.exited = cmd, exited
+	k.mu.Unlock()
+	return exited
+}
+
+// startContainer runs the Linux binary in a container that listens on the
+// address of the server on this machine.
+func (k *kine) startContainer(t testing.TB) chan struct{} {
+	t.Helper()
+	run := append([]string{
+		"run", "-d", "--name", k.container, "--label", "kine-ha-run=" + k.d.run, "--network", k.d.name("net"),
+		"-p", k.listen + ":2379", "-v", k.linux + ":/kine:ro", linuxImage,
+		"/kine", "--endpoint", k.inside, "--listen-address", "0.0.0.0:2379", "--metrics-bind-address", "0",
+	}, k.args...)
+	if _, err := dockerCommand(run...); err != nil {
+		t.Fatalf("starting %s: %v", k.name, err)
+	}
+	exited := make(chan struct{})
+	go func() {
+		// an error is a container that is gone: it has exited as well
+		_, _ = dockerCommand("wait", k.container)
+		close(exited)
+	}()
+	k.mu.Lock()
+	k.cmd, k.exited = nil, exited
+	k.mu.Unlock()
+	return exited
+}
+
+// signals are the names docker knows the signals of the stand by.
+var signals = map[syscall.Signal]string{syscall.SIGKILL: "KILL", syscall.SIGSTOP: "STOP", syscall.SIGCONT: "CONT"}
+
 func (k *kine) signal(sig syscall.Signal) {
 	k.mu.Lock()
 	defer k.mu.Unlock()
+	if k.linux != "" && k.exited != nil {
+		// a container that has exited is not there to signal
+		_, _ = dockerCommand("kill", "-s", signals[sig], k.container)
+		return
+	}
 	if k.cmd != nil && k.cmd.Process != nil {
 		// a process that has exited is not there to signal
 		_ = k.cmd.Process.Signal(sig)
 	}
 }
 
-// kill ends the process as kill -9 does and waits until it is gone.
+// kill ends the server as kill -9 does and waits until it is gone. What a
+// container has written goes to the log of the server, and the container
+// is removed.
 func (k *kine) kill() {
 	k.signal(syscall.SIGKILL)
 	k.mu.Lock()
-	exited := k.exited
+	exited, container := k.exited, k.linux != ""
+	k.exited = nil
 	k.mu.Unlock()
-	if exited != nil {
-		<-exited
+	if exited == nil {
+		return
 	}
+	<-exited
+	if !container {
+		return
+	}
+	if out, err := exec.Command("docker", "logs", k.container).CombinedOutput(); err == nil {
+		if log, err := os.OpenFile(k.log, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o644); err == nil {
+			_, _ = log.Write(out)
+			log.Close()
+		}
+	}
+	// the container may be gone already
+	_, _ = dockerCommand("rm", "-f", "-v", k.container)
+}
+
+// become makes the server another kine on the same address and the same
+// database: the binary of the tree, or with a path the Linux binary there.
+func (k *kine) become(t testing.TB, linux string) {
+	t.Helper()
+	k.kill()
+	k.linux = linux
+	k.start(t)
 }
 
 // pause stops the process where it is, resume lets it go on.
@@ -462,8 +556,13 @@ func (k *kine) restart(t testing.TB) {
 // standOptions are what a test may ask of its stand.
 type standOptions struct {
 	// binaries are the kine binaries of the first and the second server;
-	// an empty one is the binary of the tree. An old release goes here.
+	// an empty one is the binary of the tree.
 	binaries [2]string
+	// linux are kine binaries built for Linux, an old release of kine: the
+	// server with one runs in a container.
+	linux [2]string
+	// args are more flags of both kine servers.
+	args []string
 }
 
 // stand is two kine servers of one test on a database of its own, the two
@@ -524,12 +623,41 @@ func newStand(t *testing.T, options standOptions) *stand {
 		}
 		s.kines[i] = &kine{
 			d: d, name: fmt.Sprintf("kine %d", i), bin: link, listen: freeAddress(t),
-			dsn: own, log: link + ".log",
+			dsn: own, log: link + ".log", args: options.args,
+			linux: options.linux[i], container: d.name(fmt.Sprintf("%s-kine-%d", strings.SplitN(name, "_", 2)[0], i)),
+			inside: fmt.Sprintf("%s&application_name=%s", d.dsn(d.name("proxy")+":"+proxyPorts[i], name), kineName(i)),
 		}
 		// one after another: the first one makes the database
 		s.kines[i].start(t)
 	}
 	return s
+}
+
+// client makes a plain client of the kine servers with the numbers given,
+// for what a test does past the lock; it is closed with the test.
+func (s *stand) client(t *testing.T, servers ...int) *clientv3.Client {
+	t.Helper()
+	var endpoints []string
+	for _, server := range servers {
+		endpoints = append(endpoints, s.kines[server].endpoint())
+	}
+	client, err := clientv3.New(clientv3.Config{Endpoints: endpoints, DialTimeout: 5 * time.Second, Logger: zap.NewNop()})
+	if err != nil {
+		t.Fatalf("client of kine %v: %v", servers, err)
+	}
+	t.Cleanup(func() { client.Close() })
+	return client
+}
+
+// last returns the last event of the attempt of the kind so far.
+func (s *stand) last(a *attempt, k kind) (event, bool) {
+	events, _ := s.journal.read()
+	for _, e := range slices.Backward(events) {
+		if e.who == a.who && e.kind == k {
+			return e, true
+		}
+	}
+	return event{}, false
 }
 
 // finish ends the clients and the servers of the test, and has the journal

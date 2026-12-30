@@ -85,11 +85,13 @@ func wantHandOver(t *testing.T, s *stand, first, second *attempt) (gaveUp, got t
 		t.Fatal("the first client still holds the lock")
 	}
 	for _, a := range []*attempt{first, second} {
-		if answer, said := s.said(a, txnAnswered); !said || answer.note != "" {
+		// the last one: a client may ask again after an acquire that ran out
+		// of its time
+		if answer, said := s.last(a, txnAnswered); !said || answer.note != "" {
 			t.Errorf("the acquire of %s: answered %v, error %q; want an answer without an error", a.who, said, answer.note)
 		}
 	}
-	if answer, _ := s.said(second, txnAnswered); !answer.at.Before(end.at) {
+	if answer, _ := s.last(second, txnAnswered); !answer.at.Before(end.at) {
 		t.Errorf("the acquire of the second client was answered %s after the first one gave the lock up: it has not waited for it", answer.at.Sub(end.at))
 	}
 	taken := s.wait(t, second, patience, acquired, acquiredDead, refused)
