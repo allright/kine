@@ -107,7 +107,7 @@ func TestRestartKineUnderHolder(t *testing.T) {
 	const (
 		ttl = 6
 		// quiet is how long after the restart nothing may happen: the time
-		// to live, the grace of the other kine, a poll, and some more
+		// to live, the ticks of the other kine, a poll, and some more
 		quiet = (ttl + 3 + 1 + 2) * time.Second
 	)
 	s := newStand(t, standOptions{})
@@ -259,7 +259,7 @@ func TestCompactionWhileHeld(t *testing.T) {
 func TestStalledPollDoesNotKillLease(t *testing.T) {
 	const (
 		delay = 10 * time.Second
-		// watched: the time to live and the grace of the second kine, after
+		// watched: the time to live and the ticks of the second kine, after
 		// which it wants to end the lease, and two of its slow requests
 		watched = (sessionTTL+3)*time.Second + 2*delay + 4*time.Second
 	)
@@ -467,7 +467,7 @@ func TestStuckInsertBlocksThenRecovers(t *testing.T) {
 	}
 	measured(t, "an acquire above a stuck row, from the call of Lock to its refusal", out.at.Sub(asked.at))
 
-	// past the time to live and the grace of the other kine, which has not
+	// past the time to live and the ticks of the other kine, which has not
 	// seen a renewal since the row is stuck
 	if e, came := s.waitFor(first, time.Until(stuckAt.Add((sessionTTL+3+2)*time.Second)), lost, killed); came {
 		t.Fatalf("the holder has lost the lock %s after a row got stuck: %s", e.at.Sub(stuckAt), e.note)

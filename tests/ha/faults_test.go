@@ -17,8 +17,8 @@ import (
 
 const (
 	// handOverLimit is how long after the death of a holder the next client
-	// may wait for the lock: the lease of 3 seconds, the grace of another
-	// kine of 2 to 3 seconds, a poll of a second, and room for the machine.
+	// may wait for the lock: the lease of 3 seconds, the up to 2 seconds a
+	// kine takes to end it, a poll of a second, and room for the machine.
 	handOverLimit = 10 * time.Second
 	// patience is how long a test waits for what must happen at all, on a
 	// loaded machine, before it gives up. The limits of the scenarios are
@@ -187,7 +187,7 @@ func cutShorterThanLease(t *testing.T, cut func(input, testing.TB)) {
 		ttl    = 6
 		length = 2 * time.Second
 		// calm is how long after the return nothing may happen: the time
-		// to live, the grace of the other kine, a poll, and some more
+		// to live, the ticks of the other kine, a poll, and some more
 		calm = (ttl + 3 + 1 + 2) * time.Second
 	)
 	s := newStand(t, standOptions{})

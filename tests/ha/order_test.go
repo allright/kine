@@ -469,7 +469,7 @@ func TestHeldLeaseInsertDoesNotOrphanLock(t *testing.T) {
 	b.ttl = ttl
 	second := b.contend(t.Context(), 0)
 	wantAnswered(t, s, second, patience)
-	// the time to live, the grace of a kine for a lease of another, a poll
+	// the time to live, the ticks of the lessor, a poll
 	wantWaiting(t, s, second, first, patience)
 	wantStillHeld(t, s, first, second, (ttl+3+1+2)*time.Second, got.rev)
 

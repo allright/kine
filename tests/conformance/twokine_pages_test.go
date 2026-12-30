@@ -63,8 +63,7 @@ feed:
 // had skipped would be kept for ever, nobody else knows of it.
 func TestLeaseListLongerThanPage(t *testing.T) {
 	const ttl = 20 // seconds: longer than the grants and the stop take
-	// the time to live, the grace period of a lease another kine has
-	// granted, and the time to delete the records one by one on a busy
+	// the time to live, the ticks of the lessor, and the time to delete the records one by one on a busy
 	// machine
 	const endedIn = (ttl+3)*time.Second + 2*time.Minute
 	t.Parallel()
