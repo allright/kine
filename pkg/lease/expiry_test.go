@@ -300,6 +300,10 @@ func TestLastingTroubleDoesNotKeepOtherLeases(t *testing.T) {
 			key := record(held)
 			storage.failDelete.Store(&key)
 		},
+		"a lease whose delete is not answered": func(_ *testing.T, storage *faulty, _ *Lessor, held int64) {
+			key := record(held)
+			storage.hangDelete.Store(&key)
+		},
 		"a lease that cannot be renewed": func(t *testing.T, storage *faulty, lessor *Lessor, held int64) {
 			storage.failUpdate.Store(true)
 			ctx := t.Context()
