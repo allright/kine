@@ -26,23 +26,31 @@ type held struct {
 // followKeys keeps the keys under leases the same as in the storage, until
 // the context is done. The storage has no list by lease.
 func (l *Lessor) followKeys(ctx context.Context) {
+	warned := false
 	for {
-		err := l.watchKeys(ctx)
+		watched, err := l.watchKeys(ctx)
+		if ctx.Err() != nil {
+			return
+		}
+		// once for a failure that lasts
+		if watched || !warned {
+			logrus.Warnf("The keys under leases are read again, the watch of them has ended: %v", err)
+		}
+		warned = true
 		select {
 		case <-ctx.Done():
 			return
 		case <-time.After(tickInterval):
-			logrus.Debugf("The keys under leases are read again: %v", err)
 		}
 	}
 }
 
 // watchKeys reads the keys under leases and then the events of the
-// storage, until the watch ends.
-func (l *Lessor) watchKeys(ctx context.Context) error {
+// storage, until the watch ends; watched says that it has got that far.
+func (l *Lessor) watchKeys(ctx context.Context) (watched bool, err error) {
 	revision, keys, err := l.listKeys(ctx)
 	if err != nil {
-		return err
+		return false, err
 	}
 	l.mu.Lock()
 	for key, k := range keys {
@@ -57,17 +65,17 @@ func (l *Lessor) watchKeys(ctx context.Context) error {
 	defer cancel()
 	watch := l.storage.Watch(ctx, revision+1)
 	if watch.CompactRevision != 0 {
-		return server.ErrCompacted
+		return false, server.ErrCompacted
 	}
 	for {
 		select {
 		case <-ctx.Done():
-			return ctx.Err()
+			return true, ctx.Err()
 		case err := <-watch.Errorc:
-			return err
+			return true, err
 		case batch, ok := <-watch.Eventc:
 			if !ok {
-				return errors.New("the watch was closed")
+				return true, errors.New("the watch was closed")
 			}
 			l.apply(batch.Events)
 		}
