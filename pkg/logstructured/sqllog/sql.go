@@ -592,6 +592,11 @@ type pollPosition struct {
 	skipWarned time.Time
 	// passEnd is the revision that was current when the loop started.
 	passEnd int64
+	// passStart and started are where and when the loop started; passed is
+	// set once it has got to passEnd.
+	passStart int64
+	started   time.Time
+	passed    bool
 }
 
 // poll reads the log after pollStart and sends its events in the order of
@@ -600,7 +605,7 @@ func (s *SQLLog) poll(result chan server.EventBatch, pollStart, passEnd int64) {
 	var (
 		stmt        *query.Stmt
 		waitForMore = true
-		pos         = pollPosition{revision: pollStart, passEnd: passEnd}
+		pos         = pollPosition{revision: pollStart, passEnd: passEnd, passStart: pollStart, started: time.Now()}
 		wait        = time.NewTicker(s.pollInterval)
 	)
 
@@ -790,10 +795,15 @@ func (s *SQLLog) passCompacted(pos *pollPosition) {
 	s.settle(pos)
 }
 
-// settle raises the settled revision to the position of the loop; it is
-// ready once the loop has got to passEnd.
+// settle raises the settled revision to the position of the loop. The first
+// time the position is at passEnd or past it, the initial pass is over.
 func (s *SQLLog) settle(pos *pollPosition) {
-	s.settled.advance(pos.revision, pos.revision >= pos.passEnd)
+	ready := pos.revision >= pos.passEnd
+	s.settled.advance(pos.revision, ready)
+	if ready && !pos.passed {
+		pos.passed = true
+		logrus.Infof("POLL read the log from revision %d to %d in %s before sending events", pos.passStart, pos.revision, time.Since(pos.started).Round(time.Millisecond))
+	}
 }
 
 func (s *SQLLog) fill(revision int64) error {

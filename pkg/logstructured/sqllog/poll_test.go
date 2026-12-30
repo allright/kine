@@ -16,6 +16,8 @@ import (
 	"github.com/k3s-io/kine/pkg/logstructured/internal/fakedb"
 	"github.com/k3s-io/kine/pkg/query"
 	"github.com/k3s-io/kine/pkg/server"
+	"github.com/sirupsen/logrus"
+	logtest "github.com/sirupsen/logrus/hooks/test"
 )
 
 var errFill = errors.New("fill failed")
@@ -670,6 +672,49 @@ func TestFillErrorWaitsForNextPoll(t *testing.T) {
 		// the gap is first seen: the quick retry and the one its notice wakes.
 		if n := len(db.Queries()) - before; n != 12 {
 			t.Errorf("the log was read %d times in 10 poll intervals, want 12", n)
+		}
+	})
+}
+
+// TestInitialPassIsLoggedOnce: the log is read from the compact revision 5 to
+// the revision 40 that was current at start, with a gap filled on the way.
+// One line of the log says so when the pass ends, with both revisions and the
+// time it took, and none follows for the rows read later.
+func TestInitialPassIsLoggedOnce(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		logger := logrus.StandardLogger()
+		hook := logtest.NewLocal(logger)
+		t.Cleanup(func() { logger.ReplaceHooks(logrus.LevelHooks{}) })
+		infos := func() []string {
+			var messages []string
+			for _, entry := range hook.AllEntries() {
+				if entry.Level == logrus.InfoLevel {
+					messages = append(messages, entry.Message)
+				}
+			}
+			return messages
+		}
+
+		db := fakedb.New(t)
+		db.PutRange(6, 19)
+		db.PutRange(21, 40)
+		db.CompactTo(5)
+		db.QueryDelay = time.Second
+		_, events := startPoll(t, db)
+
+		// The first poll interval prepares the query; then three queries of a
+		// second each: the rows up to the gap at 20, the gap again and its
+		// fill, the rest. The pass ends 5 seconds after the start.
+		wantSent(t, sentWithin(t, events, 4900*time.Millisecond))
+		if got := infos(); len(got) != 0 {
+			t.Fatalf("logged before the pass ended: %q", got)
+		}
+		wantSent(t, sentWithin(t, events, time.Second))
+		db.Put(41)
+		wantSent(t, sentWithin(t, events, 10*time.Second), 41)
+		want := []string{"POLL read the log from revision 5 to 40 in 5s before sending events"}
+		if got := infos(); !slices.Equal(got, want) {
+			t.Errorf("logged %q, want %q", got, want)
 		}
 	})
 }
