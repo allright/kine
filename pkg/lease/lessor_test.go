@@ -276,7 +276,7 @@ func TestExists(t *testing.T) {
 }
 
 // An idle kine asks the storage nothing; with a lease it lists the leases
-// once a second.
+// every second.
 func TestRequestsPerSecond(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		storage := &faulty{Backend: newStorage(t)}
@@ -292,8 +292,9 @@ func TestRequestsPerSecond(t *testing.T) {
 		storage.requests.Store(0)
 		storage.lists.Store(0)
 		time.Sleep(time.Minute)
-		if requests, lists := storage.requests.Load(), storage.lists.Load(); requests != 60 || lists != 60 {
-			t.Errorf("%d requests in a minute with a lease, %d of them lists, want 60 lists", requests, lists)
+		// a list of the leases a second, and the empty page after it
+		if requests, lists := storage.requests.Load(), storage.lists.Load(); requests != lists || lists < 60 || lists > 180 {
+			t.Errorf("%d requests in a minute with a lease, %d of them lists, want only lists, one to three a second", requests, lists)
 		}
 	})
 }

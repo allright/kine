@@ -2,7 +2,6 @@ package lease
 
 import (
 	"context"
-	"fmt"
 	"time"
 
 	"github.com/k3s-io/kine/pkg/server"
@@ -17,6 +16,8 @@ const (
 	requestTimeout = 10 * time.Second
 	// scanTimeout bounds one page of the list of all keys.
 	scanTimeout = time.Minute
+	// retryInterval is when a key that could not be deleted is tried again.
+	retryInterval = time.Minute
 	// renewWindow is how long no lease is ended once the storage answers
 	// again: the holders could not renew meanwhile. etcd extends its leases
 	// the same way when the leader changes.
@@ -35,37 +36,75 @@ type lease struct {
 
 // tick reads the leases, ends the ones whose time is up, and deletes the
 // keys of the leases that are gone.
-func (l *Lessor) tick(ctx context.Context) error {
-	// before the list: the lease of a key seen by now was granted before the
-	// list, so a list without it says that the lease has ended
-	keys, idle := l.keysToCheck()
+func (l *Lessor) tick(ctx context.Context) {
+	tick, idle := l.begin()
 	if idle {
-		return nil
+		return
 	}
 	asked := time.Now()
 	records, err := l.list(ctx)
 	if err != nil {
-		return err
+		l.listFailed(ctx, err)
+		return
 	}
 	now := time.Now()
-	if slow := now.Sub(asked); slow > tickInterval {
-		// the renewals of the holders have waited as long
-		l.failed(ctx, fmt.Errorf("the list of the leases took %s", slow))
-	}
-	for id, revision := range l.note(records, now) {
+	// two failures in a row are of the storage, not of a lease or a key
+	failures := 0
+	for id, revision := range l.note(records, now, now.Sub(asked) > tickInterval) {
 		// at the revision listed: a renewal made since keeps the lease
 		_, record, ended, err := l.delete(ctx, recordKey(id), revision)
 		if err != nil {
-			return err
+			logrus.Warnf("Lease %d is not ended, next try in %s: %v", id, renewWindow, err)
+			if failures++; failures == 2 {
+				return
+			}
+		} else {
+			failures = 0
 		}
-		if ended || record == nil {
-			l.mu.Lock()
+		l.mu.Lock()
+		if err != nil {
+			l.leases[id] = lease{revision: revision, deadline: now.Add(renewWindow)}
+		} else if ended || record == nil {
 			delete(l.leases, id)
-			l.mu.Unlock()
+		}
+		l.mu.Unlock()
+	}
+	for key, revision := range l.orphans(tick, now) {
+		// the rest at the next tick: the other leases do not wait for these keys
+		if time.Since(now) > tickInterval {
+			return
+		}
+		err := l.deleteKey(ctx, key, revision)
+		if err == nil {
+			failures = 0
+			continue
+		}
+		logrus.Warnf("Key %s of an ended lease is not deleted, next try in %s: %v", key, retryInterval, err)
+		l.mu.Lock()
+		if k := l.keys[key]; k.revision == revision {
+			k.retry = now.Add(retryInterval)
+			l.keys[key] = k
+		}
+		l.mu.Unlock()
+		if failures++; failures == 2 {
+			return
 		}
 	}
-	// the rest at the next tick: the other leases do not wait for these keys
-	return l.deleteKeys(ctx, l.orphans(keys), now.Add(tickInterval))
+}
+
+// listFailed takes note of a list the storage has not answered: the holders
+// cannot renew their leases either.
+func (l *Lessor) listFailed(ctx context.Context, err error) {
+	if ctx.Err() != nil {
+		return
+	}
+	l.mu.Lock()
+	known := l.outage
+	l.outage, l.dirty = true, true
+	l.mu.Unlock()
+	if !known {
+		logrus.Warnf("No lease is ended until the storage answers again: %v", err)
+	}
 }
 
 func (l *Lessor) delete(ctx context.Context, key string, revision int64) (int64, *server.KeyValue, bool, error) {
@@ -90,7 +129,8 @@ func (l *Lessor) listPage(ctx context.Context, keysOnly bool, from, end string, 
 func (l *Lessor) list(ctx context.Context) ([]*server.KeyValue, error) {
 	revision, page, err := l.listPage(ctx, false, recordPrefix, recordEnd, 0)
 	records := page
-	for err == nil && len(page) >= listPageSize {
+	// until an empty page: a backend may answer with less than there is
+	for err == nil && len(page) > 0 {
 		_, page, err = l.listPage(ctx, false, page[len(page)-1].Key+"\x00", recordEnd, revision)
 		records = append(records, page...)
 	}
@@ -99,15 +139,23 @@ func (l *Lessor) list(ctx context.Context) ([]*server.KeyValue, error) {
 
 // note replaces the leases by the listed ones and returns those whose time
 // is up, with the revision of each.
-func (l *Lessor) note(records []*server.KeyValue, now time.Time) map[int64]int64 {
+//
+// After a list that was not answered, or answered late, no lease is ended
+// for renewWindow. Lists that stay slow open that window once, not at every
+// tick. A lease whose renewal has failed gets the window for itself.
+func (l *Lessor) note(records []*server.KeyValue, now time.Time, slow bool) map[int64]int64 {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	var heldUntil time.Time
-	if l.down {
-		l.down = false
-		heldUntil = now.Add(renewWindow)
-		logrus.Infof("The storage answers again, leases are ended from %s on", heldUntil.Format(time.TimeOnly))
+	heldUntil := now.Add(renewWindow)
+	window := l.outage || slow && now.Sub(l.lastSlow) > 2*renewWindow
+	if slow {
+		l.lastSlow = now
 	}
+	if window {
+		logrus.Infof("The storage was down or slow, leases are ended from %s on", heldUntil.Format(time.TimeOnly))
+	}
+	missed := l.missed
+	l.outage, l.missed = false, map[int64]struct{}{}
 	listed := make(map[int64]lease, len(records))
 	due := map[int64]int64{}
 	for _, record := range records {
@@ -123,7 +171,7 @@ func (l *Lessor) note(records []*server.KeyValue, now time.Time) map[int64]int64
 				known.deadline = now.Add(time.Duration(ttl) * time.Second)
 			}
 		}
-		if !known.deadline.IsZero() && known.deadline.Before(heldUntil) {
+		if _, unrenewed := missed[id]; (window || unrenewed) && !known.deadline.IsZero() && known.deadline.Before(heldUntil) {
 			known.deadline = heldUntil
 		}
 		listed[id] = known

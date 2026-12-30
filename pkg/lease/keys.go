@@ -17,6 +17,10 @@ import (
 type held struct {
 	lease    int64
 	revision int64
+	// tick is the number of lists of the leases made when the key was seen.
+	tick int64
+	// retry is when a delete that has failed is tried again.
+	retry time.Time
 }
 
 // followKeys keeps the keys under leases the same as in the storage, until
@@ -41,6 +45,10 @@ func (l *Lessor) watchKeys(ctx context.Context) error {
 		return err
 	}
 	l.mu.Lock()
+	for key, k := range keys {
+		k.tick = l.ticks
+		keys[key] = k
+	}
 	l.keys, l.dirty = keys, true
 	l.advance(revision)
 	l.mu.Unlock()
@@ -80,16 +88,13 @@ func (l *Lessor) listKeys(ctx context.Context) (int64, map[string]held, error) {
 	keys := map[string]held{}
 	// all keys, the way the key expiry of kine asks for them
 	revision, page, err := l.listPage(ctx, true, "", "", 0)
-	for err == nil {
+	for err == nil && len(page) > 0 {
 		for _, kv := range page {
 			if !server.IsLegacyLease(kv.Lease) {
 				keys[kv.Key] = held{lease: kv.Lease, revision: kv.ModRevision}
 			}
 		}
-		if len(page) < listPageSize {
-			break
-		}
-		_, page, err = l.listPage(ctx, true, page[len(page)-1].Key, "0", revision)
+		_, page, err = l.listPage(ctx, true, page[len(page)-1].Key+"\x00", "0", revision)
 	}
 	return min(revision, settled), keys, err
 }
@@ -113,7 +118,7 @@ func (l *Lessor) apply(events []*server.Event) {
 		if event.Delete || server.IsLegacyLease(kv.Lease) {
 			delete(l.keys, kv.Key)
 		} else {
-			l.keys[kv.Key] = held{lease: kv.Lease, revision: kv.ModRevision}
+			l.keys[kv.Key] = held{lease: kv.Lease, revision: kv.ModRevision, tick: l.ticks}
 		}
 	}
 }
@@ -146,29 +151,28 @@ func (l *Lessor) waitApplied(ctx context.Context, revision int64) error {
 	}
 }
 
-// keysToCheck returns the keys seen under leases by now. Idle says that
-// there is nothing to ask the storage about: no lease, no key, and no event
-// of a lease since the last list.
-func (l *Lessor) keysToCheck() (keys map[string]held, idle bool) {
+// begin counts a list of the leases. Idle says that there is nothing to
+// ask the storage about: no lease, no key, and no event of a lease since
+// the last list.
+func (l *Lessor) begin() (tick int64, idle bool) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	idle = !l.dirty && len(l.leases) == 0 && len(l.keys) == 0
 	l.dirty = false
-	keys = make(map[string]held, len(l.keys))
-	for key, k := range l.keys {
-		keys[key] = k
-	}
-	return keys, idle
+	l.ticks++
+	return l.ticks, idle
 }
 
-// orphans returns those of the keys whose lease is not there, with the
-// revision of each.
-func (l *Lessor) orphans(keys map[string]held) map[string]int64 {
+// orphans returns the keys whose lease is not there, with the revision of
+// each. Only the keys seen before the list of the tick: the lease of such a
+// key was granted before the list, so a list without it says that the lease
+// has ended.
+func (l *Lessor) orphans(tick int64, now time.Time) map[string]int64 {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	orphans := map[string]int64{}
-	for key, k := range keys {
-		if _, live := l.leases[k.lease]; !live {
+	for key, k := range l.keys {
+		if _, live := l.leases[k.lease]; !live && k.tick < tick && !k.retry.After(now) {
 			orphans[key] = k.revision
 		}
 	}
@@ -188,21 +192,8 @@ func (l *Lessor) keysOf(id int64) map[string]int64 {
 	return keys
 }
 
-// deleteKeys deletes the keys of an ended lease, each at the revision it
-// was under the lease at, until the time when one is given. A key stays in
-// keys until the event of its delete comes.
-func (l *Lessor) deleteKeys(ctx context.Context, keys map[string]int64, until time.Time) error {
-	for key, revision := range keys {
-		if !until.IsZero() && time.Now().After(until) {
-			return nil
-		}
-		if err := l.deleteKey(ctx, key, revision); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
+// deleteKey deletes a key of an ended lease at the revision it was under
+// the lease at. It stays in keys until the event of its delete comes.
 func (l *Lessor) deleteKey(ctx context.Context, key string, revision int64) error {
 	for range writeAttempts {
 		_, current, deleted, err := l.delete(ctx, key, revision)

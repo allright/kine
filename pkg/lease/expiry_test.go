@@ -244,23 +244,40 @@ func TestKeysOfOneLeaseDoNotHoldUpAnother(t *testing.T) {
 	})
 }
 
-// More leases than one request lists are all read.
+// shortPages is a storage that answers a list with less than was asked
+// for, as a backend that drops the entries deleted meanwhile does.
+type shortPages struct{ server.Backend }
+
+func (s shortPages) List(ctx context.Context, key, end string, limit, revision int64, keysOnly bool) (int64, []*server.KeyValue, error) {
+	rev, kvs, err := s.Backend.List(ctx, key, end, limit, revision, keysOnly)
+	return rev, kvs[:(len(kvs)*2+2)/3], err
+}
+
+// More leases than one request lists are all read, also from a storage
+// whose pages are short.
 func TestLeasesOfSeveralPages(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		storage := newStorage(t)
-		granter := New(storage)
-		const granted = 2*listPageSize + 100
-		for range granted {
-			grant(t, granter, 3600)
-		}
-		lessor := run(t, storage)
-		time.Sleep(1500 * time.Millisecond)
-		lessor.mu.Lock()
-		defer lessor.mu.Unlock()
-		if len(lessor.leases) != granted {
-			t.Errorf("the lessor has listed %d leases, want %d", len(lessor.leases), granted)
-		}
-	})
+	for name, wrap := range map[string]func(server.Backend) server.Backend{
+		"full pages":  func(storage server.Backend) server.Backend { return storage },
+		"short pages": func(storage server.Backend) server.Backend { return shortPages{storage} },
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				storage := newStorage(t)
+				granter := New(storage)
+				const granted = 2*listPageSize + 100
+				for range granted {
+					putUnder(t, storage, fmt.Sprintf("/key/%d", grant(t, granter, 3600)), 0)
+				}
+				lessor := run(t, wrap(storage))
+				time.Sleep(1500 * time.Millisecond)
+				lessor.mu.Lock()
+				defer lessor.mu.Unlock()
+				if len(lessor.leases) != granted {
+					t.Errorf("the lessor has listed %d leases, want %d", len(lessor.leases), granted)
+				}
+			})
+		})
+	}
 }
 
 // A trouble that lasts while the leases are still listed gives the holders
@@ -339,5 +356,55 @@ func TestKeyThatCouldNotBeDeletedIsTriedAgain(t *testing.T) {
 		storage.failDelete.Store(nil)
 		time.Sleep(2 * time.Minute)
 		want(t, inner, false, "after its delete works again", bad)
+	})
+}
+
+// A lease whose delete fails is tried again after the time for a renewal,
+// not at every tick.
+func TestLeaseThatCouldNotBeEndedIsTriedAgainLater(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		inner := newStorage(t)
+		storage := &faulty{Backend: inner}
+		lessor := run(t, storage)
+		id := grant(t, lessor, 2)
+		key := record(id)
+		storage.failDelete.Store(&key)
+		var tries atomic.Int32
+		count := func(deleted string) {
+			if deleted == key {
+				tries.Add(1)
+			}
+		}
+		storage.before.Store(&count)
+
+		time.Sleep(30 * time.Second)
+		if n := tries.Load(); n < 4 || n > 6 {
+			t.Errorf("%d tries to end the lease in 30 s, want one every 5 s", n)
+		}
+		storage.failDelete.Store(nil)
+		time.Sleep(6 * time.Second)
+		want(t, inner, false, "after its delete works again", key)
+	})
+}
+
+// Two deletes that fail in a row are of the storage: the tick does not try
+// the rest, each for the time of a request.
+func TestTickStopsWhenDeletesFail(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		storage := &faulty{Backend: newStorage(t)}
+		lessor := run(t, storage)
+		for range 6 {
+			grant(t, lessor, 2)
+		}
+		all := ""
+		storage.failDelete.Store(&all)
+		var tries atomic.Int32
+		count := func(string) { tries.Add(1) }
+		storage.before.Store(&count)
+		// the leases are due at the tick of 3 s
+		time.Sleep(3500 * time.Millisecond)
+		if n := tries.Load(); n != 2 {
+			t.Errorf("%d deletes tried in the tick, want 2", n)
+		}
 	})
 }

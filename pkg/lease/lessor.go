@@ -9,7 +9,6 @@ import (
 	"time"
 
 	"github.com/k3s-io/kine/pkg/server"
-	"github.com/sirupsen/logrus"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 )
@@ -52,8 +51,14 @@ type Lessor struct {
 	applied int64
 	changed chan struct{}
 	running bool
-	// down: the storage has failed a request and has not answered since.
-	down bool
+	// ticks counts the lists of the leases.
+	ticks int64
+	// outage: the last list of the leases was not answered.
+	outage bool
+	// lastSlow is when a list of the leases was last answered late.
+	lastSlow time.Time
+	// missed are the leases a renewal has failed for since the last list.
+	missed map[int64]struct{}
 	// dirty: there may be leases the last list did not have.
 	dirty bool
 }
@@ -65,6 +70,7 @@ func New(storage server.Backend) *Lessor {
 		storage: storage,
 		limit:   maxLeases,
 		leases:  map[int64]lease{},
+		missed:  map[int64]struct{}{},
 		keys:    map[string]held{},
 		changed: make(chan struct{}),
 	}
@@ -90,9 +96,7 @@ func (l *Lessor) Run(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-			if err := l.tick(ctx); err != nil {
-				l.failed(ctx, err)
-			}
+			l.tick(ctx)
 		}
 	}
 }
@@ -129,7 +133,7 @@ func (l *Lessor) Renew(ctx context.Context, id int64) (int64, error) {
 	for range writeAttempts {
 		_, record, err := l.storage.Get(ctx, key, 0, false)
 		if err != nil {
-			l.failed(ctx, err)
+			l.renewalFailed(ctx, id)
 			return 0, err
 		}
 		if record == nil {
@@ -142,7 +146,7 @@ func (l *Lessor) Renew(ctx context.Context, id int64) (int64, error) {
 		// at the revision read: a lease ended meanwhile does not come back
 		_, _, renewed, err := l.storage.Update(ctx, key, record.Value, record.ModRevision, 0)
 		if err != nil {
-			l.failed(ctx, err)
+			l.renewalFailed(ctx, id)
 			return 0, err
 		}
 		if renewed {
@@ -166,7 +170,12 @@ func (l *Lessor) Revoke(ctx context.Context, id int64) error {
 			if err := l.waitApplied(ctx, revision); err != nil {
 				return err
 			}
-			return l.deleteKeys(ctx, l.keysOf(id), time.Time{})
+			for key, revision := range l.keysOf(id) {
+				if err := l.deleteKey(ctx, key, revision); err != nil {
+					return err
+				}
+			}
+			return nil
 		}
 		if record == nil {
 			return server.ErrLeaseNotFound
@@ -185,18 +194,14 @@ func (l *Lessor) Exists(ctx context.Context, id int64) (bool, error) {
 	return record != nil, err
 }
 
-// failed takes note of a request the storage has failed: the holders of
-// the leases cannot renew them either. A caller that has given up is no
+// renewalFailed takes note of a renewal the storage has failed: the holder
+// of this lease gets time to try again. A caller that has given up is no
 // failure of the storage.
-func (l *Lessor) failed(ctx context.Context, err error) {
+func (l *Lessor) renewalFailed(ctx context.Context, id int64) {
 	if ctx.Err() != nil {
 		return
 	}
 	l.mu.Lock()
-	known := l.down
-	l.down, l.dirty = true, true
-	l.mu.Unlock()
-	if !known {
-		logrus.Warnf("No lease is ended until the storage answers again: %v", err)
-	}
+	defer l.mu.Unlock()
+	l.missed[id], l.dirty = struct{}{}, true
 }
