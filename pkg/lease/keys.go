@@ -34,9 +34,9 @@ func (l *Lessor) followKeys(ctx context.Context) {
 		}
 		// once for a failure that lasts
 		if watched || !warned {
-			logrus.Warnf("The keys under leases are read again, the watch of them has ended: %v", err)
+			logrus.Warnf("The keys under leases are read again: %v", err)
 		}
-		warned = true
+		warned = !watched
 		select {
 		case <-ctx.Done():
 			return

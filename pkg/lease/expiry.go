@@ -48,47 +48,37 @@ func (l *Lessor) tick(ctx context.Context) {
 		return
 	}
 	now := time.Now()
-	// two failures in a row are of the storage, not of a lease or a key
-	failures := 0
 	for id, revision := range l.note(records, now, now.Sub(asked) > tickInterval) {
 		// at the revision listed: a renewal made since keeps the lease
 		_, record, ended, err := l.delete(ctx, recordKey(id), revision)
 		if err != nil {
 			logrus.Warnf("Lease %d is not ended, next try in %s: %v", id, renewWindow, err)
-			if failures++; failures == 2 {
-				return
-			}
-		} else {
-			failures = 0
 		}
 		l.mu.Lock()
 		if err != nil {
-			l.leases[id] = lease{revision: revision, deadline: now.Add(renewWindow)}
+			l.leases[id] = lease{revision: revision, deadline: time.Now().Add(renewWindow)}
 		} else if ended || record == nil {
 			delete(l.leases, id)
 		}
 		l.mu.Unlock()
 	}
-	for key, revision := range l.orphans(tick, now) {
+	started := time.Now()
+	for key, revision := range l.orphans(tick, started) {
 		// the rest at the next tick: the other leases do not wait for these keys
-		if time.Since(now) > tickInterval {
-			return
+		if time.Since(started) > tickInterval {
+			break
 		}
 		err := l.deleteKey(ctx, key, revision)
 		if err == nil {
-			failures = 0
 			continue
 		}
 		logrus.Warnf("Key %s of an ended lease is not deleted, next try in %s: %v", key, retryInterval, err)
 		l.mu.Lock()
 		if k := l.keys[key]; k.revision == revision {
-			k.retry = now.Add(retryInterval)
+			k.retry = time.Now().Add(retryInterval)
 			l.keys[key] = k
 		}
 		l.mu.Unlock()
-		if failures++; failures == 2 {
-			return
-		}
 	}
 }
 
@@ -129,8 +119,8 @@ func (l *Lessor) listPage(ctx context.Context, keysOnly bool, from, end string, 
 func (l *Lessor) list(ctx context.Context) ([]*server.KeyValue, error) {
 	revision, page, err := l.listPage(ctx, false, recordPrefix, recordEnd, 0)
 	records := page
-	// until an empty page: a backend may answer with less than there is
-	for err == nil && len(page) > 0 {
+	// a page may lack the few records that were deleted while it was read
+	for err == nil && len(page) > listPageSize/2 {
 		_, page, err = l.listPage(ctx, false, page[len(page)-1].Key+"\x00", recordEnd, revision)
 		records = append(records, page...)
 	}

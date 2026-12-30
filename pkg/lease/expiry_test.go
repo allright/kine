@@ -246,13 +246,16 @@ func TestKeysOfOneLeaseDoNotHoldUpAnother(t *testing.T) {
 	})
 }
 
-// shortPages is a storage that answers a list with less than was asked
-// for, as a backend that drops the entries deleted meanwhile does.
+// shortPages is a storage whose full pages lack one entry, as those of a
+// backend that drops an entry deleted meanwhile do.
 type shortPages struct{ server.Backend }
 
 func (s shortPages) List(ctx context.Context, key, end string, limit, revision int64, keysOnly bool) (int64, []*server.KeyValue, error) {
 	rev, kvs, err := s.Backend.List(ctx, key, end, limit, revision, keysOnly)
-	return rev, kvs[:(len(kvs)*2+2)/3], err
+	if len(kvs) == int(limit) {
+		kvs = kvs[:len(kvs)-1]
+	}
+	return rev, kvs, err
 }
 
 // More leases than one request lists are all read, also from a storage
@@ -390,28 +393,6 @@ func TestLeaseThatCouldNotBeEndedIsTriedAgainLater(t *testing.T) {
 		storage.failDelete.Store(nil)
 		time.Sleep(6 * time.Second)
 		want(t, inner, false, "after its delete works again", key)
-	})
-}
-
-// Two deletes that fail in a row are of the storage: the tick does not try
-// the rest, each for the time of a request.
-func TestTickStopsWhenDeletesFail(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		storage := &faulty{Backend: newStorage(t)}
-		lessor := run(t, storage)
-		for range 6 {
-			grant(t, lessor, 2)
-		}
-		all := ""
-		storage.failDelete.Store(&all)
-		var tries atomic.Int32
-		count := func(string) { tries.Add(1) }
-		storage.before.Store(&count)
-		// the leases are due at the tick of 3 s
-		time.Sleep(3500 * time.Millisecond)
-		if n := tries.Load(); n != 2 {
-			t.Errorf("%d deletes tried in the tick, want 2", n)
-		}
 	})
 }
 

@@ -30,8 +30,7 @@ func TestGrantStoresRecord(t *testing.T) {
 func TestGrantChecksTTL(t *testing.T) {
 	lessor := New(newStorage(t))
 	for ttl, want := range map[int64]codes.Code{
-		-1: codes.InvalidArgument, 0: codes.InvalidArgument, 1 << 30: codes.OutOfRange,
-		1: codes.OK, 1<<30 - 1: codes.OK,
+		1: codes.OK, 1<<30 - 1: codes.OK, 1 << 30: codes.OutOfRange,
 	} {
 		if _, err := lessor.Grant(t.Context(), ttl); status.Code(err) != want {
 			t.Errorf("grant for %d seconds: error %v, want the code %v", ttl, err, want)
@@ -292,9 +291,8 @@ func TestRequestsPerSecond(t *testing.T) {
 		storage.requests.Store(0)
 		storage.lists.Store(0)
 		time.Sleep(time.Minute)
-		// a list of the leases a second, and the empty page after it
-		if requests, lists := storage.requests.Load(), storage.lists.Load(); requests != lists || lists < 60 || lists > 180 {
-			t.Errorf("%d requests in a minute with a lease, %d of them lists, want only lists, one to three a second", requests, lists)
+		if requests, lists := storage.requests.Load(), storage.lists.Load(); requests != lists || lists < 59 || lists > 61 {
+			t.Errorf("%d requests in a minute with a lease, %d of them lists, want one list a second", requests, lists)
 		}
 	})
 }

@@ -134,7 +134,7 @@ type faulty struct {
 	// slowList is how long every list takes, in nanoseconds.
 	slowList atomic.Int64
 	// failDelete and hangDelete name a key whose delete fails, or waits for
-	// its context; the deletes of all keys fail for the empty name.
+	// its context.
 	failDelete, hangDelete atomic.Pointer[string]
 	before                 atomic.Pointer[func(key string)]
 }
@@ -198,7 +198,7 @@ func (s *faulty) Delete(ctx context.Context, key string, revision int64) (int64,
 	if before := s.before.Load(); before != nil {
 		(*before)(key)
 	}
-	if bad := s.failDelete.Load(); bad != nil && (*bad == key || *bad == "") {
+	if bad := s.failDelete.Load(); bad != nil && *bad == key {
 		return 0, nil, false, errDown
 	}
 	if bad := s.hangDelete.Load(); bad != nil && *bad == key {
