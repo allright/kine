@@ -115,7 +115,10 @@ func (l *Lessor) Grant(ctx context.Context, ttl int64) (int64, error) {
 		if errors.Is(err, server.ErrKeyExists) {
 			continue
 		}
-		return id, err
+		if err != nil {
+			return 0, err
+		}
+		return id, nil
 	}
 	return 0, errNoFreeID
 }
