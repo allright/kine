@@ -67,8 +67,8 @@ func leasedWrites(kv *server.KVServerBridge, lease int64) map[string]func(contex
 
 // A write under a lease number is written or refused by what the lessor
 // says of the lease. An error of the lessor is the answer as it is: a
-// storage that is down does not read as a lease that is not there. A number
-// of the old kind is not a lease: the lessor is not asked, the write goes.
+// storage that is down does not read as a lease that is not there. A legacy
+// lease number is not a lease: the lessor is not asked, the write goes.
 func TestWriteAsksLessorAboutLease(t *testing.T) {
 	down := errors.New("storage is down")
 	const granted = server.FirstLeaseID + 5
@@ -85,7 +85,7 @@ func TestWriteAsksLessorAboutLease(t *testing.T) {
 		{name: "the lease does not exist", lease: granted, wantErr: server.ErrLeaseNotFound, wantAsked: []int64{granted}},
 		{name: "the lessor fails", lease: granted, err: down, wantErr: down, wantAsked: []int64{granted}},
 		{name: "the lowest lease number", lease: server.FirstLeaseID, wantErr: server.ErrLeaseNotFound, wantAsked: []int64{server.FirstLeaseID}},
-		{name: "the highest number of the old kind", lease: server.FirstLeaseID - 1, wantWrites: 1},
+		{name: "the highest legacy lease number", lease: server.FirstLeaseID - 1, wantWrites: 1},
 		{name: "no lease", lease: 0, wantWrites: 1},
 	}
 	for _, tc := range cases {

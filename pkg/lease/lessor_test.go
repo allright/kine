@@ -98,7 +98,7 @@ func TestRenew(t *testing.T) {
 		t.Errorf("record after the renewal = %+v, want the value 60 at a revision above %d", renewed, granted.ModRevision)
 	}
 
-	// 60 is a number of the old kind: the time to live of one key
+	// 60 is a legacy lease number: the time to live of one key
 	for _, missing := range []int64{60, id + 1} {
 		if ttl, err := lessor.Renew(ctx, missing); ttl != 0 || err != nil {
 			t.Errorf("renewal of the lease %d that is not there = %d, %v, want 0", missing, ttl, err)
@@ -302,7 +302,7 @@ func TestRequestsPerSecond(t *testing.T) {
 func TestRecordID(t *testing.T) {
 	for key, want := range map[string]int64{
 		"/kine/leases/1073741824":  1 << 30,
-		"/kine/leases/60":          0, // a number of the old kind
+		"/kine/leases/60":          0, // a legacy lease number
 		"/kine/leases/+1073741824": 0,
 		"/kine/leases/01073741824": 0,
 		"/kine/leases/":            0,

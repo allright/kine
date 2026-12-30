@@ -25,14 +25,14 @@ const (
 	// oldServer and newServer are the numbers of the two kine in the stand
 	// of the mixed run.
 	oldServer, newServer = 0, 1
-	// oldTTL is the time to live of the keys written under a lease number
-	// of the old kind, which is that time itself.
+	// oldTTL is the time to live of the keys written under a legacy lease
+	// number, which is that time itself.
 	oldTTL = 3
 	// expiryLimit is how long after its time to live a key may still be
 	// there: the old kine deletes on a timer of its own, started when its
 	// poll has seen the key, and the machine is loaded.
 	expiryLimit = 12 * time.Second
-	// firstNewLease is the lowest number of a lease of the new kind.
+	// firstNewLease is the lowest number of a granted lease.
 	firstNewLease = 1 << 30
 )
 

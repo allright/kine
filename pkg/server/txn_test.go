@@ -167,8 +167,8 @@ func TestRecipeTxnRejectsLegacyLease(t *testing.T) {
 		lessor  askedLessor
 		wantErr error
 	}{
-		{name: "the lease 60 of the old kind", lease: 60, lessor: askedLessor{exists: true}, wantErr: server.ErrLeaseNotFound},
-		{name: "the highest number of the old kind", lease: server.FirstLeaseID - 1, lessor: askedLessor{exists: true}, wantErr: server.ErrLeaseNotFound},
+		{name: "the legacy lease 60", lease: 60, lessor: askedLessor{exists: true}, wantErr: server.ErrLeaseNotFound},
+		{name: "the highest legacy lease number", lease: server.FirstLeaseID - 1, lessor: askedLessor{exists: true}, wantErr: server.ErrLeaseNotFound},
 		{name: "a lease the lessor does not have", lease: sessionLease, wantErr: server.ErrLeaseNotFound},
 		{name: "a lessor that fails", lease: sessionLease, lessor: askedLessor{err: down}, wantErr: down},
 		{name: "a lease the lessor has", lease: sessionLease, lessor: askedLessor{exists: true}},
