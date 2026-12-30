@@ -11,7 +11,7 @@ import (
 	"time"
 
 	"github.com/k3s-io/kine/pkg/drivers"
-	"github.com/k3s-io/kine/pkg/logstructured/fakedb"
+	"github.com/k3s-io/kine/pkg/logstructured/internal/fakedb"
 	"github.com/k3s-io/kine/pkg/logstructured/sqllog"
 	"github.com/k3s-io/kine/pkg/server"
 )
