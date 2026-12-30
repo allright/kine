@@ -2,6 +2,8 @@ package lease
 
 import (
 	"context"
+	"errors"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -31,14 +33,14 @@ func downFor(t *testing.T, storage *outage, start time.Time, from, to time.Durat
 // wantWindowAfter checks that the lease nobody renews is there until 5 s
 // after the storage is back, and is gone a second later: the lessor may
 // learn a second late that the storage answers.
-func wantWindowAfter(ctx context.Context, t *testing.T, storage *outage, start time.Time, back time.Duration, id int64) {
+func wantWindowAfter(ctx context.Context, t *testing.T, storage server.Backend, start time.Time, back time.Duration, id int64) {
 	t.Helper()
 	sleepUntil(t, start, back+5*time.Second)
-	if stored(ctx, t, storage.Backend, id) == nil {
+	if stored(ctx, t, storage, id) == nil {
 		t.Fatalf("the lease is gone before %s, 5 s after the storage is back", back+5*time.Second)
 	}
 	sleepUntil(t, start, back+6*time.Second)
-	if stored(ctx, t, storage.Backend, id) != nil {
+	if stored(ctx, t, storage, id) != nil {
 		t.Errorf("the lease is still there %s after the start, 6 s after the storage is back", back+6*time.Second)
 	}
 }
@@ -55,7 +57,7 @@ func TestLeaseHasWindowWhenItsTimeComesRightAfterOutage(t *testing.T) {
 		id := grant(ctx, t, lessor, 10)
 		const back = 9900 * time.Millisecond
 		downFor(t, storage, start, 3*time.Second, back)
-		wantWindowAfter(ctx, t, storage, start, back, id)
+		wantWindowAfter(ctx, t, storage.Backend, start, back, id)
 	})
 }
 
@@ -80,7 +82,7 @@ func TestOtherLessorLeavesWindowAfterOutage(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		ctx := t.Context()
 		_, storage, start, id := twoLessorsInOutage(ctx, t)
-		wantWindowAfter(ctx, t, storage, start, 11900*time.Millisecond, id)
+		wantWindowAfter(ctx, t, storage.Backend, start, 11900*time.Millisecond, id)
 	})
 }
 
@@ -114,7 +116,7 @@ func TestLeaseHasWholeWindowWhenOutageIsOverBeforeItsTime(t *testing.T) {
 		id := grant(ctx, t, lessor, 10)
 		const back = 7900 * time.Millisecond
 		downFor(t, storage, start, 3*time.Second, back)
-		wantWindowAfter(ctx, t, storage, start, back, id)
+		wantWindowAfter(ctx, t, storage.Backend, start, back, id)
 	})
 }
 
@@ -158,5 +160,44 @@ func TestClosedWatchIsNoOutage(t *testing.T) {
 		if stored(ctx, t, storage, id) != nil {
 			t.Error("the lease is still there after 10 s, its time to live")
 		}
+	})
+}
+
+// readOnly is a storage that for a while answers reads and fails writes, as
+// a database does that has become a standby.
+type readOnly struct {
+	server.Backend
+	on atomic.Bool
+}
+
+func (s *readOnly) Update(ctx context.Context, key string, value []byte, revision, lease int64) (int64, *server.KeyValue, bool, error) {
+	if s.on.Load() {
+		return 0, nil, false, errDown
+	}
+	return s.Backend.Update(ctx, key, value, revision, lease)
+}
+
+// The storage answers reads and fails writes until a moment before the time
+// of a lease is up. The probe finds nothing wrong, the renewal of the client
+// fails: that is an outage too, and the lease has 5 s from its end.
+func TestFailedRenewalCountsAsOutage(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx := t.Context()
+		storage := &readOnly{Backend: newStorage(t)}
+		lessor := New(storage)
+		go lessor.Run(ctx)
+		synctest.Wait()
+		start := time.Now()
+		id := grant(ctx, t, lessor, 10)
+		sleepUntil(t, start, 3*time.Second)
+		storage.on.Store(true)
+		sleepUntil(t, start, 9500*time.Millisecond)
+		if _, err := lessor.Renew(ctx, id); !errors.Is(err, errDown) {
+			t.Fatalf("renewal while writes fail: error %v, want %v", err, errDown)
+		}
+		const back = 9900 * time.Millisecond
+		sleepUntil(t, start, back)
+		storage.on.Store(false)
+		wantWindowAfter(ctx, t, storage.Backend, start, back, id)
 	})
 }
