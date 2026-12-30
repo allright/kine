@@ -131,7 +131,12 @@ type faulty struct {
 	requests   atomic.Int32
 	lists      atomic.Int32
 	failUpdate atomic.Bool
-	before     atomic.Pointer[func(key string)]
+	// slowList is how long every list takes, in nanoseconds.
+	slowList atomic.Int64
+	// failDelete and hangDelete name a key whose delete fails, or waits for
+	// its context.
+	failDelete, hangDelete atomic.Pointer[string]
+	before                 atomic.Pointer[func(key string)]
 }
 
 func (s *faulty) ask(ctx context.Context) error {
@@ -153,6 +158,11 @@ func (s *faulty) List(ctx context.Context, key, end string, limit, revision int6
 	s.lists.Add(1)
 	if err := s.ask(ctx); err != nil {
 		return 0, nil, err
+	}
+	select {
+	case <-ctx.Done():
+		return 0, nil, ctx.Err()
+	case <-time.After(time.Duration(s.slowList.Load())):
 	}
 	return s.Backend.List(ctx, key, end, limit, revision, keysOnly)
 }
@@ -187,6 +197,13 @@ func (s *faulty) Delete(ctx context.Context, key string, revision int64) (int64,
 	}
 	if before := s.before.Load(); before != nil {
 		(*before)(key)
+	}
+	if bad := s.failDelete.Load(); bad != nil && *bad == key {
+		return 0, nil, false, errDown
+	}
+	if bad := s.hangDelete.Load(); bad != nil && *bad == key {
+		<-ctx.Done()
+		return 0, nil, false, ctx.Err()
 	}
 	return s.Backend.Delete(ctx, key, revision)
 }

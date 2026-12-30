@@ -262,3 +262,82 @@ func TestLeasesOfSeveralPages(t *testing.T) {
 		}
 	})
 }
+
+// A trouble that lasts while the leases are still listed gives the holders
+// one time for renewals, not one at every tick: the other leases end.
+func TestLastingTroubleDoesNotKeepOtherLeases(t *testing.T) {
+	bad := "/bad"
+	for name, trouble := range map[string]func(t *testing.T, storage *faulty, lessor *Lessor, held int64){
+		"every list is slow": func(_ *testing.T, storage *faulty, _ *Lessor, _ int64) {
+			storage.slowList.Store(int64(1500 * time.Millisecond))
+		},
+		"a key that cannot be deleted": func(_ *testing.T, storage *faulty, _ *Lessor, _ int64) {
+			storage.failDelete.Store(&bad)
+		},
+		"a key whose delete is not answered": func(_ *testing.T, storage *faulty, _ *Lessor, _ int64) {
+			storage.hangDelete.Store(&bad)
+		},
+		"a lease that cannot be ended": func(_ *testing.T, storage *faulty, _ *Lessor, held int64) {
+			key := record(held)
+			storage.failDelete.Store(&key)
+		},
+		"a lease that cannot be renewed": func(t *testing.T, storage *faulty, lessor *Lessor, held int64) {
+			storage.failUpdate.Store(true)
+			ctx := t.Context()
+			go func() {
+				for {
+					_, _ = lessor.Renew(ctx, held)
+					select {
+					case <-ctx.Done():
+						return
+					case <-time.After(500 * time.Millisecond):
+					}
+				}
+			}()
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				inner := newStorage(t)
+				storage := &faulty{Backend: inner}
+				lessor := run(t, storage)
+				start := time.Now()
+				// its key is the bad one
+				first := grant(t, lessor, 2)
+				putUnder(t, inner, bad, first)
+				putUnder(t, inner, "/good", first)
+				trouble(t, storage, lessor, first)
+
+				sleepUntil(t, start, 4*time.Second)
+				other := grant(t, lessor, 5)
+				putUnder(t, inner, "/other", other)
+				// its 5 s, the 10 s of a request not answered, one time for
+				// renewals, and the ticks
+				sleepUntil(t, start, 4*time.Second+25*time.Second)
+				want(t, inner, false, "after its time to live and one time for renewals", record(other), "/other")
+			})
+		})
+	}
+}
+
+// A key that could not be deleted is tried again later, and the keys next
+// to it go at once.
+func TestKeyThatCouldNotBeDeletedIsTriedAgain(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		inner := newStorage(t)
+		storage := &faulty{Backend: inner}
+		lessor := run(t, storage)
+		bad := "/bad"
+		storage.failDelete.Store(&bad)
+		id := grant(t, lessor, 2)
+		putUnder(t, inner, bad, id)
+		putUnder(t, inner, "/good", id)
+
+		time.Sleep(5 * time.Second)
+		want(t, inner, false, "after the lease", record(id), "/good")
+		want(t, inner, true, "while its delete fails", bad)
+		storage.failDelete.Store(nil)
+		time.Sleep(2 * time.Minute)
+		want(t, inner, false, "after its delete works again", bad)
+	})
+}
