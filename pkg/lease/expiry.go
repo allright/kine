@@ -5,6 +5,7 @@ import (
 	"context"
 	"time"
 
+	"github.com/k3s-io/kine/pkg/server"
 	"github.com/sirupsen/logrus"
 )
 
@@ -41,6 +42,8 @@ type lease struct {
 	revision int64
 	// deadline is when the lessor tries to end the lease.
 	deadline time.Time
+	// missed says that the storage was down when the lessor tried.
+	missed bool
 }
 
 // due is a time at which a lease has to be looked at. A renewal leaves the
@@ -72,17 +75,24 @@ type expiring struct {
 	id       int64
 	revision int64
 	orphaned bool
+	// missed: the storage was down at an earlier try, see renewWindow.
+	missed bool
 }
 
 // observe takes note of a write of the record of the lease, a grant or a
 // renewal, at the revision. The time to live starts anew from now: the
 // lessor counts from the moment it learns of a renewal itself, so a renewal
 // it learns of late only makes the lease live longer. A write it knows
-// already, or an older one, changes nothing.
+// already, an older one, or one from before an end of the lease it has seen,
+// changes nothing.
 func (l *Lessor) observe(id, ttl, revision int64) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	if known := l.leases[id]; known != nil && known.revision >= revision {
+		return
+	}
+	if l.ended[id] > revision {
+		// the record was deleted since: the write is of a lease that has ended
 		return
 	}
 	l.schedule(id, &lease{ttl: ttl, revision: revision}, l.lifetime(id, ttl))
@@ -126,24 +136,57 @@ func (l *Lessor) forget(id, revision int64) {
 	}
 }
 
+// gone drops the lease whose record was deleted at the revision, and
+// remembers the delete until the second reconcile from now, and for no more
+// than maxEnded leases: a record of the lease read before the delete may still
+// be on its way to the lessor.
+func (l *Lessor) gone(id, revision int64) {
+	l.forget(id, revision)
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.ended[id] >= revision {
+		return
+	}
+	if len(l.ended) >= maxEnded {
+		// so many ends in two minutes: the earlier ones are let go, a late
+		// record of one of them is dropped by the next reconcile
+		clear(l.ended)
+	}
+	l.ended[id] = revision
+}
+
+// endedSince tells whether the lessor has seen the record of the lease
+// deleted after the revision: a record at the revision is not there any
+// more.
+func (l *Lessor) endedSince(id, revision int64) bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.ended[id] > revision
+}
+
 // runExpiry ends the leases whose time is up, until the context is done.
+// While the time of one is near it probes the storage, see probe.
 func (l *Lessor) runExpiry(ctx context.Context) {
+	// asked is when the storage was last sent a request from here
+	var asked time.Time
 	for {
 		expired, wait, queued := l.takeDue()
-		for _, e := range expired {
-			if e.orphaned {
-				l.confirmOrphans(ctx, e.id)
-				continue
-			}
-			l.end(ctx, e)
-		}
 		if len(expired) > 0 {
+			if l.endEach(ctx, expired) {
+				asked = time.Now()
+			}
 			// ending them took time: look at the queue again
 			continue
 		}
 		var timer <-chan time.Time
 		if queued {
-			timer = time.After(wait)
+			untilProbe := max(wait-renewWindow, time.Until(asked.Add(retryInterval)))
+			if untilProbe <= 0 {
+				asked = time.Now()
+				l.probe(ctx)
+				continue
+			}
+			timer = time.After(min(wait, untilProbe))
 		}
 		select {
 		case <-ctx.Done():
@@ -152,6 +195,27 @@ func (l *Lessor) runExpiry(ctx context.Context) {
 		case <-timer:
 		}
 	}
+}
+
+// endEach ends the leases one after another, until the storage does not
+// answer. It tells whether the storage was asked.
+func (l *Lessor) endEach(ctx context.Context, expired []expiring) (asked bool) {
+	for i, e := range expired {
+		if e.orphaned {
+			l.confirmLater(e.id)
+			continue
+		}
+		if l.hold(e) {
+			continue
+		}
+		asked = true
+		if !l.end(ctx, e) {
+			// the storage is down: the others do not ask it as well
+			l.putOff(expired[i+1:])
+			break
+		}
+	}
+	return asked
 }
 
 // takeDue takes the leases whose time is up out of the queue. With none of
@@ -183,7 +247,7 @@ func (l *Lessor) takeDue() (expired []expiring, wait time.Duration, queued bool)
 // stands for neither does not count. The caller holds the lock.
 func (l *Lessor) dueEntry(entry due) (e expiring, counts bool) {
 	if known := l.leases[entry.id]; known != nil && known.deadline.Equal(entry.at) {
-		return expiring{id: entry.id, revision: known.revision}, true
+		return expiring{id: entry.id, revision: known.revision, missed: known.missed}, true
 	}
 	if at, orphaned := l.orphaned[entry.id]; orphaned && at.Equal(entry.at) {
 		return expiring{id: entry.id, orphaned: true}, true
@@ -220,39 +284,49 @@ func (l *Lessor) enqueue(entry due) {
 // or lost on its way, has moved the record on: the delete does not go
 // through and the lease gets its whole time to live again. A delete refused
 // with the record still at that revision is tried again: nobody has renewed
-// the lease.
-func (l *Lessor) end(ctx context.Context, e expiring) {
+// the lease. A lease the storage was down for is not ended but asked
+// about, see reprieve. It tells whether the storage has answered.
+func (l *Lessor) end(ctx context.Context, e expiring) (answered bool) {
+	if e.missed || l.isDown() {
+		return l.reprieve(ctx, e)
+	}
 	request, cancel := withDeadline(ctx)
 	revision, record, ended, err := l.storage.Delete(request, recordKey(e.id), e.revision)
 	cancel()
 	if err != nil {
-		if ctx.Err() == nil {
-			logrus.Warnf("Lease %d was not ended, next try in %s: %v", e.id, retryInterval, err)
-		}
-		l.retry(e)
-		return
+		l.storageFailed(ctx, err)
+		l.miss(e)
+		return false
 	}
+	l.storageAnswered()
 	if ended || record == nil {
 		// no record: the lease was ended, maybe by a delete of this lessor
 		// whose answer was lost
-		l.forget(e.id, revision)
-		// right after the lease: its keys do not outlive it
-		l.deleteKeys(ctx, l.keysOf(e.id))
-		return
+		l.gone(e.id, revision)
+		// right after the lease, and not here: the next lease does not wait
+		l.deleteLater(l.keysOf(e.id))
+		return true
 	}
 	if record.ModRevision == e.revision {
 		// nobody has renewed the lease: the storage has not done the delete
 		logrus.Warnf("Lease %d was not ended though its record is at the revision %d the delete asked for, next try in %s", e.id, e.revision, retryInterval)
 		l.retry(e)
-		return
+		return true
 	}
+	l.renewed(e.id, record)
+	return true
+}
+
+// renewed gives the lease, whose record was found at another revision than
+// the lessor knew, its whole time to live from now.
+func (l *Lessor) renewed(id int64, record *server.KeyValue) {
 	ttl, err := recordTTL(record)
 	if err != nil {
-		l.reportBroken(e.id, record.ModRevision, err)
-		l.forget(e.id, record.ModRevision)
+		l.reportBroken(id, record.ModRevision, err)
+		l.forget(id, record.ModRevision)
 		return
 	}
-	l.restart(e.id, ttl, record.ModRevision)
+	l.restart(id, ttl, record.ModRevision)
 }
 
 // retry has the lease looked at again after the retry interval, unless a
@@ -272,6 +346,9 @@ func (l *Lessor) restart(id, ttl, revision int64) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	if known := l.leases[id]; known != nil && known.revision > revision {
+		return
+	}
+	if l.ended[id] > revision {
 		return
 	}
 	l.schedule(id, &lease{ttl: ttl, revision: revision}, l.lifetime(id, ttl))

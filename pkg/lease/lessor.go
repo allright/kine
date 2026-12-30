@@ -38,6 +38,10 @@ const revokeAttempts = 5
 // in every kine.
 const maxLeases = 10_000
 
+// maxEnded is how many ended leases the lessor remembers between two
+// reconciles.
+const maxEnded = maxLeases
+
 // errTooManyLeases is returned by Grant at the limit of live leases.
 var errTooManyLeases = status.Error(codes.ResourceExhausted, "etcdserver: too many leases")
 
@@ -52,6 +56,14 @@ var errRenewOvertaken = status.Error(codes.Unavailable, "etcdserver: lease renew
 // errRevokeOvertaken is returned by Revoke when renewals of the lease got
 // ahead of every try: the lease is still there.
 var errRevokeOvertaken = status.Error(codes.Unavailable, "etcdserver: lease revoke overtaken by renewals")
+
+// errKeysNotSeen is returned by Revoke when the lease is ended and the
+// caller has stopped waiting before the lessor got the events up to the end
+// of the lease: a key of the lease it has not seen yet is deleted when its
+// event comes, after this answer.
+func errKeysNotSeen(cause error) error {
+	return status.Errorf(status.FromContextError(cause).Code(), "etcdserver: lease is revoked, but its keys are not all seen deleted yet: %v", cause)
+}
 
 // Lessor grants, renews and revokes leases, and ends the ones that are not
 // renewed in their time to live.
@@ -70,6 +82,38 @@ type Lessor struct {
 	broken map[int64]int64
 	// keys are the keys under the leases.
 	keys keyIndex
+	// ended are the leases whose record the lessor has seen deleted, with the
+	// revision of the delete: a record read before the delete and looked at
+	// after it is not a lease. A reconcile drops the ones ended before the
+	// reconcile before it.
+	ended map[int64]int64
+	// reconciled is the revision up to which the last reconcile has read
+	// the leases.
+	reconciled int64
+	// following tells that Run was called: the lessor gets the events.
+	following bool
+	// applied is the revision up to which the lessor has taken note of the
+	// writes of the storage.
+	applied int64
+	// waits are the callers that wait for applied to get to a revision.
+	waits []revisionWait
+	// doomed are the keys of the leases this lessor has ended, with the
+	// revision each was under its lease at: the sweep deletes them.
+	doomed map[string]int64
+	// unconfirmed are the leases that have keys and are not in the memory
+	// of the lessor: the sweep asks the storage about each.
+	unconfirmed map[int64]struct{}
+	// sweep tells the sweep that it has work.
+	sweep chan struct{}
+	// down tells that the storage has failed a request of the lessor and has
+	// answered none since.
+	down bool
+	// downSince is when the trouble with the storage the log has a line of has
+	// begun, an outage or the end of the watch; zero when it is over.
+	downSince time.Time
+	// heldUntil is the end of the time for renewals after the last outage:
+	// no lease is ended before it.
+	heldUntil time.Time
 	// orphaned are the leases ended by another kine that had keys then,
 	// with the time at which the lessor looks at what is left of them.
 	orphaned map[int64]time.Time
@@ -88,26 +132,36 @@ type Lessor struct {
 // lease until Run is called.
 func New(storage server.Backend) *Lessor {
 	return &Lessor{
-		storage:  storage,
-		newID:    randomID,
-		leases:   map[int64]*lease{},
-		granted:  map[int64]struct{}{},
-		broken:   map[int64]int64{},
-		keys:     newKeyIndex(),
-		orphaned: map[int64]time.Time{},
-		jitter:   rand.N(maxJitter),
-		limit:    maxLeases,
-		wake:     make(chan struct{}, 1),
+		storage:     storage,
+		newID:       randomID,
+		leases:      map[int64]*lease{},
+		granted:     map[int64]struct{}{},
+		broken:      map[int64]int64{},
+		keys:        newKeyIndex(),
+		ended:       map[int64]int64{},
+		doomed:      map[string]int64{},
+		unconfirmed: map[int64]struct{}{},
+		sweep:       make(chan struct{}, 1),
+		orphaned:    map[int64]time.Time{},
+		jitter:      rand.N(maxJitter),
+		limit:       maxLeases,
+		wake:        make(chan struct{}, 1),
 	}
 }
 
-// Run follows the leases of the storage and ends the ones that are not
-// renewed, until the context is done.
+// Run follows the leases of the storage, ends the ones that are not renewed
+// and deletes the keys of the ended ones, until the context is done. Each
+// of the three has a loop of its own: a slow delete of keys holds up
+// neither the events nor the end of another lease.
 func (l *Lessor) Run(ctx context.Context) {
-	var expiry sync.WaitGroup
-	expiry.Go(func() { l.runExpiry(ctx) })
+	l.mu.Lock()
+	l.following = true
+	l.mu.Unlock()
+	var loops sync.WaitGroup
+	loops.Go(func() { l.runExpiry(ctx) })
+	loops.Go(func() { l.runSweep(ctx) })
 	l.runFeed(ctx)
-	expiry.Wait()
+	loops.Wait()
 }
 
 func (l *Lessor) Grant(ctx context.Context, ttl int64) (int64, error) {
@@ -152,6 +206,7 @@ func (l *Lessor) Renew(ctx context.Context, id int64) (int64, error) {
 	for range renewAttempts {
 		_, record, err := l.storage.Get(ctx, key, 0, false)
 		if err != nil {
+			l.storageFailed(ctx, err)
 			return 0, err
 		}
 		if record == nil {
@@ -164,8 +219,10 @@ func (l *Lessor) Renew(ctx context.Context, id int64) (int64, error) {
 		// the condition keeps a lease that was revoked meanwhile from coming back
 		revision, _, renewed, err := l.storage.Update(ctx, key, record.Value, record.ModRevision, 0)
 		if err != nil {
+			l.storageFailed(ctx, err)
 			return 0, err
 		}
+		l.storageAnswered()
 		if renewed {
 			// not left to the watch: its event may be late, and the lessor
 			// would try to end the lease at the revision before the renewal
@@ -190,8 +247,12 @@ func (l *Lessor) Revoke(ctx context.Context, id int64) error {
 		}
 		if revoked {
 			// not left to the watch: the lease does not count as live any more
-			l.forget(id, revision)
-			// the keys a delete has failed for, or written meanwhile
+			l.gone(id, revision)
+			// a key written through another kine may be on its way here
+			if err := l.waitApplied(ctx, revision); err != nil {
+				return errKeysNotSeen(err)
+			}
+			// the keys a delete has failed for, or seen meanwhile
 			l.deleteKeys(ctx, l.keysOf(id))
 			return nil
 		}
@@ -217,6 +278,10 @@ func (l *Lessor) Exists(ctx context.Context, id int64) (bool, error) {
 	_, record, err := l.storage.Get(ctx, recordKey(id), 0, false)
 	if err != nil || record == nil {
 		return false, err
+	}
+	if l.endedSince(id, record.ModRevision) {
+		// the lease was ended after the read
+		return false, nil
 	}
 	l.note(record)
 	return true, nil

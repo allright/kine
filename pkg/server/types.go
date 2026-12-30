@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"strconv"
 
 	"github.com/k3s-io/kine/pkg/query"
 	"go.etcd.io/etcd/api/v3/v3rpc/rpctypes"
@@ -57,6 +58,10 @@ type RevisionWaiter interface {
 	// SettledRevision returns the settled revision, once the backend has
 	// read the log that was there when it started.
 	SettledRevision(ctx context.Context) (int64, error)
+	// StoredRevision returns the highest revision the storage holds now.
+	// It is read from the storage itself, not remembered from the last
+	// look: a row written through another server a moment ago is in it.
+	StoredRevision(ctx context.Context) (int64, error)
 }
 
 type Dialect interface {
@@ -191,4 +196,13 @@ type Lessor interface {
 	// Exists tells whether the lease is there. An error means that it is
 	// not known, never that the lease is not there.
 	Exists(ctx context.Context, id int64) (bool, error)
+}
+
+// LeaseRecordPrefix is where a Lessor stores the records of its leases: a
+// lease exists while its record does.
+const LeaseRecordPrefix = "/kine/leases/"
+
+// LeaseRecordKey returns the key of the record of the lease.
+func LeaseRecordKey(id int64) string {
+	return LeaseRecordPrefix + strconv.FormatInt(id, 10)
 }

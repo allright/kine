@@ -10,7 +10,7 @@ import (
 
 // recordPrefix is where the records of the leases are stored: a lease
 // exists while its record does.
-const recordPrefix = "/kine/leases/"
+const recordPrefix = server.LeaseRecordPrefix
 
 // recordEnd is the first key after the records of the leases.
 const recordEnd = "/kine/leases0"
@@ -32,7 +32,7 @@ func recordID(key string) (id int64, ok bool) {
 
 // recordKey returns the key of the record of the lease.
 func recordKey(id int64) string {
-	return recordPrefix + strconv.FormatInt(id, 10)
+	return server.LeaseRecordKey(id)
 }
 
 // recordValue returns the value of the record of a lease with the time to

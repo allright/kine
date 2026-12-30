@@ -10,6 +10,7 @@ import (
 type LimitedServer struct {
 	notifyInterval time.Duration
 	backend        Backend
+	waiter         RevisionWaiter // nil when the backend does not order its revisions
 	lessor         Lessor
 	scheme         string
 }
@@ -49,6 +50,9 @@ func (l *LimitedServer) Txn(ctx context.Context, txn *etcdserverpb.TxnRequest) (
 	}
 	if ver, value, ok := isCompact(txn); ok {
 		return l.compact(ctx, ver, value)
+	}
+	if t, ok := parseSingleKeyTxn(txn); ok {
+		return l.singleKeyTxn(ctx, t)
 	}
 	return nil, ErrNotSupported
 }
