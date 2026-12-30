@@ -28,13 +28,6 @@ const minCompactBatchSize = 100
 // a hung connection is given up and a row that appeared meanwhile is seen.
 const fillTimeout = 2 * time.Second
 
-// gapWarnAfter is how long the poll loop stands on a missing revision before
-// the log says so, gapWarnInterval how often it says so again.
-const (
-	gapWarnAfter    = 10 * time.Second
-	gapWarnInterval = time.Minute
-)
-
 type SQLLog struct {
 	sync.RWMutex
 
@@ -593,10 +586,6 @@ type pollPosition struct {
 	revision int64
 	// skip is the missing revision the loop has met once and not filled yet.
 	skip int64
-	// skipSince is when the loop met skip; skipWarned is when the log last
-	// said that the loop stands on it, zero if it has not.
-	skipSince  time.Time
-	skipWarned time.Time
 	// passEnd is the revision that was current when the loop started.
 	passEnd int64
 	// passStart and started are where and when the loop started; passed is
@@ -758,7 +747,7 @@ func (s *SQLLog) closeGap(pos *pollPosition, next int64) error {
 	if pos.skip != next {
 		// This is the first time we have encountered this missing revision, so
 		// trigger a quick retry for simple out of order events
-		pos.skip, pos.skipSince, pos.skipWarned = next, time.Now(), time.Time{}
+		pos.skip = next
 		select {
 		case s.notify <- next:
 		default:
@@ -773,7 +762,6 @@ func (s *SQLLog) closeGap(pos *pollPosition, next int64) error {
 	}
 	if err := s.fill(next); err != nil {
 		logrus.Tracef("FILL FAILED, revision=%d, err=%v", next, err)
-		warnStanding(pos, err)
 		return err
 	}
 	logrus.Tracef("FILL, revision=%d", next)
@@ -782,21 +770,6 @@ func (s *SQLLog) closeGap(pos *pollPosition, next int64) error {
 	default:
 	}
 	return nil
-}
-
-// warnStanding says in the log that the poll loop stands on a missing
-// revision it cannot fill: after gapWarnAfter, and again every
-// gapWarnInterval, not at every poll.
-func warnStanding(pos *pollPosition, fillErr error) {
-	stood := time.Since(pos.skipSince)
-	if stood < gapWarnAfter {
-		return
-	}
-	if !pos.skipWarned.IsZero() && time.Since(pos.skipWarned) < gapWarnInterval {
-		return
-	}
-	pos.skipWarned = time.Now()
-	logrus.Warnf("POLL has stood on the missing revision %d for %s: no event above it is sent and compaction is held at it; last error of the fill: %v", pos.skip, stood.Round(time.Second), fillErr)
 }
 
 // passCompacted is called when the initial pass finds no row above its position
