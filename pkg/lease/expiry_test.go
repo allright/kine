@@ -2,6 +2,7 @@ package lease
 
 import (
 	"context"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -61,17 +62,17 @@ func TestRenewalDuringEndKeepsLease(t *testing.T) {
 		lessor := run(t, storage)
 		start := time.Now()
 		id := grant(t, lessor, 5)
-		renewals := 0
-		storage.before = func(key string) {
-			if key == record(id) && renewals == 0 {
-				renewals++
+		var renewals atomic.Int32
+		renew := func(key string) {
+			if key == record(id) && renewals.Add(1) == 1 {
 				renewElsewhere(t, inner, id)
 			}
 		}
+		storage.before.Store(&renew)
 
 		sleepUntil(t, start, 10*time.Second-time.Millisecond)
-		if renewals != 1 {
-			t.Fatalf("the lessor has tried to end the lease %d times in 10 s, want 1", renewals)
+		if n := renewals.Load(); n != 1 {
+			t.Fatalf("the lessor has tried to end the lease %d times in 10 s, want 1", n)
 		}
 		want(t, inner, true, "4 s after the renewal", record(id))
 		sleepUntil(t, start, 13*time.Second)

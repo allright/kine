@@ -3,6 +3,7 @@ package lease
 import (
 	"context"
 	"slices"
+	"sync"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -27,12 +28,13 @@ func TestKeyWrittenAgainOutlivesLease(t *testing.T) {
 		rewrite(ctx, t, inner, "/moved", long)
 		rewrite(ctx, t, inner, "/freed", 0)
 		rewrite(ctx, t, inner, "/kept", id)
-		storage.before = func(key string) {
+		var once sync.Once
+		free := func(key string) {
 			if key == "/freed-late" {
-				storage.before = nil
-				rewrite(ctx, t, inner, key, 0)
+				once.Do(func() { rewrite(ctx, t, inner, key, 0) })
 			}
 		}
+		storage.before.Store(&free)
 
 		time.Sleep(8 * time.Second)
 		want(t, inner, false, "after the lease", record(id), "/kept", "/own")
@@ -100,6 +102,8 @@ func (s *lateRow) List(ctx context.Context, key, end string, limit, revision int
 }
 
 func (s *lateRow) SettledRevision(context.Context) (int64, error) { return s.settled, nil }
+func (s *lateRow) StoredRevision(context.Context) (int64, error)  { return s.settled, nil }
+func (s *lateRow) WaitSettled(context.Context, int64) error       { return nil }
 
 // The lessor watches from the settled revision, not from the revision of
 // its list: a key committed late below that one is not lost.

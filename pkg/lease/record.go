@@ -2,21 +2,28 @@ package lease
 
 import (
 	"fmt"
+	"math/rand/v2"
 	"strconv"
 	"strings"
 
 	"github.com/k3s-io/kine/pkg/server"
 )
 
-// recordPrefix is where the records of the leases are stored: a lease
-// exists while its record does.
-const recordPrefix = server.LeaseRecordPrefix
+// A lease exists while its record does: the key recordPrefix + number, the
+// value its time to live in seconds.
+const (
+	recordPrefix = server.LeaseRecordPrefix
+	recordEnd    = "/kine/leases0"
+)
 
-// recordEnd is the first key after the records of the leases.
-const recordEnd = "/kine/leases0"
+// randomID returns a lease number from server.FirstLeaseID up to the
+// largest value of the 32 bit lease column of the SQL drivers. Only the
+// storage tells whether it is free.
+func randomID() int64 {
+	return server.FirstLeaseID + rand.Int64N(1<<30)
+}
 
-// recordID returns the number of the lease the key is the record of; a key
-// of something else is not ok.
+// recordID returns the number of the lease the key is the record of.
 func recordID(key string) (id int64, ok bool) {
 	number, found := strings.CutPrefix(key, recordPrefix)
 	if !found {
@@ -30,18 +37,14 @@ func recordID(key string) (id int64, ok bool) {
 	return id, true
 }
 
-// recordKey returns the key of the record of the lease.
 func recordKey(id int64) string {
 	return server.LeaseRecordKey(id)
 }
 
-// recordValue returns the value of the record of a lease with the time to
-// live, in seconds.
 func recordValue(ttl int64) []byte {
 	return []byte(strconv.FormatInt(ttl, 10))
 }
 
-// recordTTL returns the time to live, in seconds, of the lease of the record.
 func recordTTL(record *server.KeyValue) (int64, error) {
 	ttl, err := strconv.ParseInt(string(record.Value), 10, 64)
 	if err != nil || ttl < 1 || ttl > maxTTL {

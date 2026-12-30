@@ -131,7 +131,7 @@ type faulty struct {
 	requests   atomic.Int32
 	lists      atomic.Int32
 	failUpdate atomic.Bool
-	before     func(key string)
+	before     atomic.Pointer[func(key string)]
 }
 
 func (s *faulty) ask(ctx context.Context) error {
@@ -182,8 +182,8 @@ func (s *faulty) Delete(ctx context.Context, key string, revision int64) (int64,
 	if err := s.ask(ctx); err != nil {
 		return 0, nil, false, err
 	}
-	if s.before != nil {
-		s.before(key)
+	if before := s.before.Load(); before != nil {
+		(*before)(key)
 	}
 	return s.Backend.Delete(ctx, key, revision)
 }
