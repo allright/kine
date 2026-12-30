@@ -29,8 +29,9 @@ If you want to run multiple Kine instances (or multiple K3s server nodes, using 
 ## Locks and Elections
 
 `Session`, `Mutex` and `Election` of the etcd client's `concurrency` package work on the SQL backends, also with several Kine instances on one database.
-* A lease is a record under `/kine/leases/`. Every instance reads the records once a second while there are any, and ends the leases that were not renewed. A lease number below 2^30 is, as before, the time to live of the one key written with it.
-* Events of the SQL backends are sent strictly in the order of revisions: a revision whose row is not visible yet, because its insert is still open in another session, holds back the events after it until the row or a fill is visible.
+* Every lease that is granted, also one of the Kubernetes apiserver, is a record under `/kine/leases/`, at most 10 000 of them. Every instance lists the records once a second while there are any, ends the leases that were not renewed, and deletes their keys.
+* A key written by an earlier Kine under a lease number below 2^30 keeps that number as its time to live.
+* Events of the SQL backends are sent strictly in the order of revisions: a revision whose row is not visible yet, because its insert is still open in another session, holds back the events after it until the row, or the empty row Kine puts in its place, is visible.
 * At start Kine reads the log from the compact revision to the current one before it opens watches with a start revision, and it does not compact above the revision it has itself reached.
 
 ## Developer Documentation
