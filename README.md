@@ -35,7 +35,6 @@ Kine sends the events of the SQL backends strictly in the order of revisions. A 
     * The read costs more than its length: on PostgreSQL about a third of a second for 10 000 rows above the compact revision and several seconds for 50 000.
     * With `--compact-interval=0` Kine does not compact by itself; the log is then compacted only when a client asks for it, as the Kubernetes apiserver does every 5 minutes. With no client that does, the read at start is the whole log.
 * A Kine instance does not compact above the revision it has itself reached, also when a client asks for more: such a request waits for Kine to reach the revision, and fails after `--compact-timeout`. Another instance on the same database may compact further.
-* Kine stops when the highest revision of the database stays below a revision it has already sent, as after a restore of the database from an older copy. This is checked every 5 seconds, with or without compaction.
 * On MySQL it has not been verified that the insert of a fill waits for the open insert of the same revision, as it does on PostgreSQL.
 
 ## Developer Documentation
