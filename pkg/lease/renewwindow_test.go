@@ -5,6 +5,8 @@ import (
 	"testing"
 	"testing/synctest"
 	"time"
+
+	"github.com/k3s-io/kine/pkg/server"
 )
 
 // runLessor runs a new lessor on the storage. It draws no jitter: a lease
@@ -113,5 +115,48 @@ func TestLeaseHasWholeWindowWhenOutageIsOverBeforeItsTime(t *testing.T) {
 		const back = 7900 * time.Millisecond
 		downFor(t, storage, start, 3*time.Second, back)
 		wantWindowAfter(ctx, t, storage, start, back, id)
+	})
+}
+
+// closing is a storage that answers every request but closes every watch
+// after a while.
+type closing struct {
+	server.Backend
+	after time.Duration
+}
+
+func (s closing) Watch(ctx context.Context, _ int64) server.WatchResult {
+	events := make(chan server.EventBatch)
+	go func() {
+		defer close(events)
+		select {
+		case <-ctx.Done():
+		case <-time.After(s.after):
+		}
+	}()
+	return server.WatchResult{Eventc: events, Errorc: make(chan error)}
+}
+
+// The storage answers every request and closes every watch half a second
+// after its start. That keeps nobody from renewing a lease, so it is no
+// outage: a dead lease is ended at its time, and not kept for ever by one
+// closed watch after another.
+func TestClosedWatchIsNoOutage(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx := t.Context()
+		storage := newStorage(t)
+		lessor := New(closing{Backend: storage, after: 500 * time.Millisecond})
+		go lessor.Run(ctx)
+		synctest.Wait()
+		start := time.Now()
+		id := grant(ctx, t, lessor, 10)
+		sleepUntil(t, start, 10*time.Second-time.Millisecond)
+		if stored(ctx, t, storage, id) == nil {
+			t.Fatal("the lease is gone before 10 s")
+		}
+		sleepUntil(t, start, 10*time.Second+time.Millisecond)
+		if stored(ctx, t, storage, id) != nil {
+			t.Error("the lease is still there after 10 s, its time to live")
+		}
 	})
 }
