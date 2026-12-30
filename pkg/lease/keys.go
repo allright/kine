@@ -79,7 +79,7 @@ func (l *Lessor) listKeys(ctx context.Context) (int64, map[string]held, error) {
 	}
 	keys := map[string]held{}
 	// all keys, the way the key expiry of kine asks for them
-	revision, page, err := l.storage.List(ctx, "", "", listPageSize, 0, true)
+	revision, page, err := l.listPage(ctx, true, "", "", 0)
 	for err == nil {
 		for _, kv := range page {
 			if !server.IsLegacyLease(kv.Lease) {
@@ -89,7 +89,7 @@ func (l *Lessor) listKeys(ctx context.Context) (int64, map[string]held, error) {
 		if len(page) < listPageSize {
 			break
 		}
-		_, page, err = l.storage.List(ctx, page[len(page)-1].Key, "0", listPageSize, revision, true)
+		_, page, err = l.listPage(ctx, true, page[len(page)-1].Key, "0", revision)
 	}
 	return min(revision, settled), keys, err
 }
@@ -189,13 +189,30 @@ func (l *Lessor) keysOf(id int64) map[string]int64 {
 }
 
 // deleteKeys deletes the keys of an ended lease, each at the revision it
-// was under the lease at. A key stays in keys until the event of its delete
-// comes, and is tried again at the next tick until then.
-func (l *Lessor) deleteKeys(ctx context.Context, keys map[string]int64) error {
+// was under the lease at, until the time when one is given. A key stays in
+// keys until the event of its delete comes.
+func (l *Lessor) deleteKeys(ctx context.Context, keys map[string]int64, until time.Time) error {
 	for key, revision := range keys {
-		if _, _, _, err := l.storage.Delete(ctx, key, revision); err != nil {
+		if !until.IsZero() && time.Now().After(until) {
+			return nil
+		}
+		if err := l.deleteKey(ctx, key, revision); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+func (l *Lessor) deleteKey(ctx context.Context, key string, revision int64) error {
+	for range writeAttempts {
+		_, current, deleted, err := l.delete(ctx, key, revision)
+		if err != nil {
+			return err
+		}
+		// a key written again since is not a key of the lease any more
+		if deleted || current == nil || current.ModRevision != revision {
+			return nil
+		}
+	}
+	return errOvertaken
 }

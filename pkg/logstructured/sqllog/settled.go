@@ -40,12 +40,6 @@ func (s *settledRevision) wake() {
 	}
 }
 
-func (s *settledRevision) current() int64 {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.rev
-}
-
 func (s *settledRevision) isRunning() bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()

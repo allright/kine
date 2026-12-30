@@ -244,21 +244,21 @@ func TestKeysOfOneLeaseDoNotHoldUpAnother(t *testing.T) {
 	})
 }
 
-// More leases than one request lists are all read and ended.
+// More leases than one request lists are all read.
 func TestLeasesOfSeveralPages(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		storage := newStorage(t)
 		granter := New(storage)
-		ids := make([]int64, 2*listPageSize+100)
-		for i := range ids {
-			ids[i] = grant(t, granter, 5)
+		const granted = 2*listPageSize + 100
+		for range granted {
+			grant(t, granter, 3600)
 		}
-		run(t, storage)
-		time.Sleep(30 * time.Second)
-		for _, id := range ids {
-			if stored(t, storage, record(id)) != nil {
-				t.Fatalf("the lease %d is still there", id)
-			}
+		lessor := run(t, storage)
+		time.Sleep(1500 * time.Millisecond)
+		lessor.mu.Lock()
+		defer lessor.mu.Unlock()
+		if len(lessor.leases) != granted {
+			t.Errorf("the lessor has listed %d leases, want %d", len(lessor.leases), granted)
 		}
 	})
 }

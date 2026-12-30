@@ -24,8 +24,8 @@ const (
 	// maxLeases bounds the list every kine reads once a second.
 	maxLeases     = 10_000
 	grantAttempts = 10
-	// writeAttempts bounds a renewal or a revoke that other writers of the
-	// record get ahead of.
+	// writeAttempts bounds a renewal, a revoke or a delete of a key that
+	// other writers get ahead of.
 	writeAttempts = 5
 )
 
@@ -90,11 +90,9 @@ func (l *Lessor) Run(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-			request, cancel := context.WithTimeout(ctx, requestTimeout)
-			if err := l.tick(request); err != nil {
+			if err := l.tick(ctx); err != nil {
 				l.failed(ctx, err)
 			}
-			cancel()
 		}
 	}
 }
@@ -168,7 +166,7 @@ func (l *Lessor) Revoke(ctx context.Context, id int64) error {
 			if err := l.waitApplied(ctx, revision); err != nil {
 				return err
 			}
-			return l.deleteKeys(ctx, l.keysOf(id))
+			return l.deleteKeys(ctx, l.keysOf(id), time.Time{})
 		}
 		if record == nil {
 			return server.ErrLeaseNotFound

@@ -2,6 +2,7 @@ package lease
 
 import (
 	"context"
+	"fmt"
 	"time"
 
 	"github.com/k3s-io/kine/pkg/server"
@@ -11,9 +12,11 @@ import (
 const (
 	// tickInterval is how often the leases are read from the storage.
 	tickInterval = time.Second
-	// requestTimeout bounds one tick: a storage that does not answer counts
-	// as down.
+	// requestTimeout bounds one request of the lessor: a storage that does
+	// not answer counts as down.
 	requestTimeout = 10 * time.Second
+	// scanTimeout bounds one page of the list of all keys.
+	scanTimeout = time.Minute
 	// renewWindow is how long no lease is ended once the storage answers
 	// again: the holders could not renew meanwhile. etcd extends its leases
 	// the same way when the leader changes.
@@ -39,13 +42,19 @@ func (l *Lessor) tick(ctx context.Context) error {
 	if idle {
 		return nil
 	}
+	asked := time.Now()
 	records, err := l.list(ctx)
 	if err != nil {
 		return err
 	}
-	for id, revision := range l.note(records, time.Now()) {
+	now := time.Now()
+	if slow := now.Sub(asked); slow > tickInterval {
+		// the renewals of the holders have waited as long
+		l.failed(ctx, fmt.Errorf("the list of the leases took %s", slow))
+	}
+	for id, revision := range l.note(records, now) {
 		// at the revision listed: a renewal made since keeps the lease
-		_, record, ended, err := l.storage.Delete(ctx, recordKey(id), revision)
+		_, record, ended, err := l.delete(ctx, recordKey(id), revision)
 		if err != nil {
 			return err
 		}
@@ -55,15 +64,34 @@ func (l *Lessor) tick(ctx context.Context) error {
 			l.mu.Unlock()
 		}
 	}
-	return l.deleteKeys(ctx, l.orphans(keys))
+	// the rest at the next tick: the other leases do not wait for these keys
+	return l.deleteKeys(ctx, l.orphans(keys), now.Add(tickInterval))
+}
+
+func (l *Lessor) delete(ctx context.Context, key string, revision int64) (int64, *server.KeyValue, bool, error) {
+	ctx, cancel := context.WithTimeout(ctx, requestTimeout)
+	defer cancel()
+	return l.storage.Delete(ctx, key, revision)
+}
+
+// listPage lists the records of leases, or with keysOnly the keys of
+// everything: the SQL backends answer that with all keys at once.
+func (l *Lessor) listPage(ctx context.Context, keysOnly bool, from, end string, revision int64) (int64, []*server.KeyValue, error) {
+	timeout := requestTimeout
+	if keysOnly {
+		timeout = scanTimeout
+	}
+	ctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	return l.storage.List(ctx, from, end, listPageSize, revision, keysOnly)
 }
 
 // list returns the records of all leases, page by page.
 func (l *Lessor) list(ctx context.Context) ([]*server.KeyValue, error) {
-	revision, page, err := l.storage.List(ctx, recordPrefix, recordEnd, listPageSize, 0, false)
+	revision, page, err := l.listPage(ctx, false, recordPrefix, recordEnd, 0)
 	records := page
 	for err == nil && len(page) >= listPageSize {
-		_, page, err = l.storage.List(ctx, page[len(page)-1].Key+"\x00", recordEnd, listPageSize, revision, false)
+		_, page, err = l.listPage(ctx, false, page[len(page)-1].Key+"\x00", recordEnd, revision)
 		records = append(records, page...)
 	}
 	return records, err
@@ -74,11 +102,11 @@ func (l *Lessor) list(ctx context.Context) ([]*server.KeyValue, error) {
 func (l *Lessor) note(records []*server.KeyValue, now time.Time) map[int64]int64 {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	var held time.Time
+	var heldUntil time.Time
 	if l.down {
 		l.down = false
-		held = now.Add(renewWindow)
-		logrus.Infof("The storage answers again, leases are ended from %s on", held.Format(time.TimeOnly))
+		heldUntil = now.Add(renewWindow)
+		logrus.Infof("The storage answers again, leases are ended from %s on", heldUntil.Format(time.TimeOnly))
 	}
 	listed := make(map[int64]lease, len(records))
 	due := map[int64]int64{}
@@ -95,8 +123,8 @@ func (l *Lessor) note(records []*server.KeyValue, now time.Time) map[int64]int64
 				known.deadline = now.Add(time.Duration(ttl) * time.Second)
 			}
 		}
-		if !known.deadline.IsZero() && known.deadline.Before(held) {
-			known.deadline = held
+		if !known.deadline.IsZero() && known.deadline.Before(heldUntil) {
+			known.deadline = heldUntil
 		}
 		listed[id] = known
 		if !known.deadline.IsZero() && !known.deadline.After(now) {

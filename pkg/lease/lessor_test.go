@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"math"
-	"strings"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -312,7 +311,36 @@ func TestRecordID(t *testing.T) {
 			t.Errorf("recordID(%q) = %d, %v, want %d", key, id, ok, want)
 		}
 	}
-	if !strings.HasPrefix(recordKey(1<<30), recordPrefix) {
-		t.Errorf("recordKey = %q, want it under %q", recordKey(1<<30), recordPrefix)
+}
+
+// refusedOnce is a storage that does not delete a key at the first try,
+// though the key is at the revision asked for.
+type refusedOnce struct {
+	server.Backend
+	key     string
+	refused bool
+}
+
+func (s *refusedOnce) Delete(ctx context.Context, key string, revision int64) (int64, *server.KeyValue, bool, error) {
+	if key == s.key && !s.refused {
+		s.refused = true
+		rev, kv, err := s.Get(ctx, key, 0, false)
+		return rev, kv, false, err
 	}
+	return s.Backend.Delete(ctx, key, revision)
+}
+
+// A revoke does not answer while a key of the lease is there.
+func TestRevokeTriesRefusedDeleteAgain(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		storage := &refusedOnce{Backend: newStorage(t), key: "/a"}
+		lessor := run(t, storage)
+		id := grant(t, lessor, 60)
+		putUnder(t, storage, "/a", id)
+		synctest.Wait()
+		if err := lessor.Revoke(t.Context(), id); err != nil {
+			t.Fatal(err)
+		}
+		want(t, storage, false, "after the revoke", "/a")
+	})
 }

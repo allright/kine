@@ -40,15 +40,12 @@ func TestNoticeOfPassedRevisionMakesNoQuery(t *testing.T) {
 // TestSettledRevisionIsNeverLowered: a poll loop started anew reports the
 // compact revision it starts its pass from, which is below what the loop
 // before it has reached. The settled revision stays: its events were sent,
-// and the rollback check and the compaction go by it.
+// and the compaction goes by it.
 func TestSettledRevisionIsNeverLowered(t *testing.T) {
 	var settled settledRevision
 	settled.advance(10, true)
 	settled.stop()
 	settled.advance(5, false)
-	if got := settled.current(); got != 10 {
-		t.Errorf("settled revision is %d after a start from revision 5, want 10", got)
-	}
 	if got := settled.below(20); got != 10 {
 		t.Errorf("a compaction to 20 is held at %d, want 10", got)
 	}
