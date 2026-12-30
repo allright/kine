@@ -2,15 +2,16 @@ package lease
 
 import (
 	"context"
+	"errors"
 	"time"
 
 	"github.com/sirupsen/logrus"
 )
 
-// renewWindow is how long a lease, whose time came while the storage was
-// down, is left for a renewal once the storage answers again: its holder
-// could not renew it during the outage either. A client that lives renews
-// within a second; a dead one keeps the others waiting for this long.
+// renewWindow is how long no lease is ended once the storage answers again
+// after an outage: the holders could not renew them meanwhile. A client that
+// lives renews within a second; a dead one keeps the others waiting for this
+// long.
 // etcd extends its leases the same way when the leader changes.
 const renewWindow = 5 * time.Second
 
@@ -21,7 +22,9 @@ const keyFailuresInRow = 2
 
 // storageFailed takes note of a request the storage has failed, and says so
 // in the log once for the whole time the storage is down. A request given
-// up because its caller has stopped is no failure of the storage.
+// up because its caller has stopped is no failure of the storage. The end of
+// the watch is told in the log the same way, but is no outage: it keeps
+// nobody from renewing a lease.
 func (l *Lessor) storageFailed(ctx context.Context, err error) {
 	if ctx.Err() != nil {
 		return
@@ -30,6 +33,9 @@ func (l *Lessor) storageFailed(ctx context.Context, err error) {
 	reported := !l.downSince.IsZero()
 	if !reported {
 		l.downSince = time.Now()
+	}
+	if !errors.Is(err, errWatchEnded) {
+		l.down = true
 	}
 	l.mu.Unlock()
 	if !reported {
@@ -44,7 +50,8 @@ func (l *Lessor) storageAnswered() {
 	l.mu.Lock()
 	since := l.downSince
 	l.downSince = time.Time{}
-	if !since.IsZero() {
+	if l.down {
+		l.down = false
 		l.heldUntil = time.Now().Add(renewWindow)
 	}
 	l.mu.Unlock()
@@ -58,7 +65,7 @@ func (l *Lessor) storageAnswered() {
 func (l *Lessor) isDown() bool {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	return !l.downSince.IsZero()
+	return l.down
 }
 
 // hold puts the end of a lease, whose time is up soon after an outage, off
@@ -68,7 +75,7 @@ func (l *Lessor) hold(e expiring) (held bool) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	wait := time.Until(l.heldUntil)
-	if e.missed || !l.downSince.IsZero() || wait <= 0 {
+	if e.missed || l.down || wait <= 0 {
 		return false
 	}
 	if known := l.leases[e.id]; known != nil && known.revision == e.revision {

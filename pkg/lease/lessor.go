@@ -105,8 +105,11 @@ type Lessor struct {
 	unconfirmed map[int64]struct{}
 	// sweep tells the sweep that it has work.
 	sweep chan struct{}
-	// downSince is when the storage has failed a request of the lessor and
-	// has answered none since; zero while it answers.
+	// down tells that the storage has failed a request of the lessor and has
+	// answered none since.
+	down bool
+	// downSince is when the trouble with the storage the log has a line of has
+	// begun, an outage or the end of the watch; zero when it is over.
 	downSince time.Time
 	// heldUntil is the end of the time for renewals after the last outage:
 	// no lease is ended before it.
