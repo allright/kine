@@ -92,18 +92,23 @@ func oneOfTwo(t *testing.T, s *stand, first, second *attempt, limit time.Duratio
 	return nil, nil
 }
 
-// Every answer of the database takes 6 seconds to the first kine and 2
-// seconds to the second, and two clients, one at each, ask for the free
+// Every answer of the database takes 1.5 seconds to the first kine and half
+// a second to the second, and two clients, one at each, ask for the free
 // lock at the same moment. The sessions are made before the delays, with
 // leases of 60 seconds. One client gets the lock, the other waits and gets
 // it when the first has given it up.
+//
+// An acquire takes about ten round trips and a renewal several: the delay has
+// to stay far below the time to live, or no lease lives long enough to be
+// held. With 6 seconds an answer the acquire took a minute, and the client
+// saw its lease end first; there was one holder at most then too.
 //
 // A delay on the way does not hold a row in the database: PostgreSQL
 // commits the insert when it has it, whenever the answer arrives. What
 // this scenario shows is whether the servers and the leases live with such
 // a way at all; the order of late rows is in the scenario below.
 func TestUnequalNetworkLatencyDoesNotGrantTwice(t *testing.T) {
-	delays := [2]time.Duration{6 * time.Second, 2 * time.Second}
+	delays := [2]time.Duration{1500 * time.Millisecond, 500 * time.Millisecond}
 	s := newStand(t, standOptions{})
 	gate := make(chan struct{})
 	a, b := s.contender("a", 0), s.contender("b", 1)
