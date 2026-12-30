@@ -489,9 +489,9 @@ func TestHeldLeaseInsertDoesNotOrphanLock(t *testing.T) {
 
 // wantStillHeld watches for the time given that the holder holds, that the
 // waiting client waits, and at the end that the key of the holder is the
-// first of the queue, with the revision the holder got the lock at, as both
-// kine show it.
-func wantStillHeld(t *testing.T, s *stand, holder, waiter *attempt, watched time.Duration, rev int64) {
+// first of the queue, with the revision the holder got the lock at, as the
+// kine with the numbers given show it: both, when none is given.
+func wantStillHeld(t *testing.T, s *stand, holder, waiter *attempt, watched time.Duration, rev int64, servers ...int) {
 	t.Helper()
 	if e, came := s.waitFor(waiter, watched, acquired, acquiredDead, refused); came {
 		t.Fatalf("%s has stopped waiting while %s holds the lock: %s %s", waiter.who, holder.who, e.kind, e.note)
@@ -499,7 +499,10 @@ func wantStillHeld(t *testing.T, s *stand, holder, waiter *attempt, watched time
 	if e, came := s.waitFor(holder, 0, lost, released, killed); came {
 		t.Fatalf("the holder %s: %s %s, want it to hold the lock", holder.who, e.kind, e.note)
 	}
-	for server := range s.kines {
+	if len(servers) == 0 {
+		servers = []int{0, 1}
+	}
+	for _, server := range servers {
 		keys := lockKeys(t, s, server)
 		if len(keys) != 2 || keys[0].create != rev {
 			t.Fatalf("the keys of the lock through kine %d: %v, want the key of the holder, created at %d, and the key of the waiting client", server, keys, rev)
