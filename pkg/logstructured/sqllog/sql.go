@@ -27,6 +27,13 @@ const minCompactBatchSize = 100
 // reads the log again and retries.
 const fillTimeout = 2 * time.Second
 
+// gapWarnAfter is how long the poll loop stands on a missing revision before
+// the log says so, gapWarnInterval how often it says so again.
+const (
+	gapWarnAfter    = 10 * time.Second
+	gapWarnInterval = time.Minute
+)
+
 type SQLLog struct {
 	sync.RWMutex
 
@@ -580,6 +587,9 @@ type pollPosition struct {
 	revision int64
 	// skip is the missing revision the loop has met once and not filled yet.
 	skip int64
+	// skipSince is when the loop met skip, skipWarned when the log last said so.
+	skipSince  time.Time
+	skipWarned time.Time
 	// passEnd is the revision that was current when the loop started.
 	passEnd int64
 }
@@ -729,7 +739,7 @@ func (s *SQLLog) closeGap(pos *pollPosition, next int64) error {
 	if pos.skip != next {
 		// This is the first time we have encountered this missing revision, so
 		// trigger a quick retry for simple out of order events
-		pos.skip = next
+		pos.skip, pos.skipSince, pos.skipWarned = next, time.Now(), time.Time{}
 		select {
 		case s.notify <- next:
 		default:
@@ -744,6 +754,7 @@ func (s *SQLLog) closeGap(pos *pollPosition, next int64) error {
 	}
 	if err := s.fill(next); err != nil {
 		logrus.Tracef("FILL FAILED, revision=%d, err=%v", next, err)
+		warnStanding(pos, err)
 		return err
 	}
 	logrus.Tracef("FILL, revision=%d", next)
@@ -752,6 +763,20 @@ func (s *SQLLog) closeGap(pos *pollPosition, next int64) error {
 	default:
 	}
 	return nil
+}
+
+// warnStanding says in the log, once a gapWarnInterval, that the poll loop
+// stands on a missing revision it cannot fill.
+func warnStanding(pos *pollPosition, fillErr error) {
+	stood := time.Since(pos.skipSince)
+	if stood < gapWarnAfter {
+		return
+	}
+	if !pos.skipWarned.IsZero() && time.Since(pos.skipWarned) < gapWarnInterval {
+		return
+	}
+	pos.skipWarned = time.Now()
+	logrus.Warnf("POLL has stood on the missing revision %d for %s: no event above it is sent and compaction is held at it; last error of the fill: %v", pos.skip, stood.Round(time.Second), fillErr)
 }
 
 // passCompacted moves the initial pass on when it finds no row above its
