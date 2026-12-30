@@ -2,6 +2,8 @@ package lease
 
 import (
 	"context"
+	"fmt"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
@@ -190,5 +192,73 @@ func TestWatchIsOpenedAgain(t *testing.T) {
 		putUnder(t, inner, "/a", id)
 		time.Sleep(5 * time.Second)
 		want(t, inner, false, "after the lease", record(id), "/a")
+	})
+}
+
+// The storage is silent for less than the time a request may take, and
+// then answers all at once: the holders could not renew meanwhile either.
+func TestLeaseHasTimeForRenewalAfterShortSilence(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		inner := newStorage(t)
+		storage := &faulty{Backend: inner}
+		lessor := run(t, storage)
+		start := time.Now()
+		id := grant(t, lessor, 5)
+
+		sleepUntil(t, start, 3500*time.Millisecond)
+		storage.hung.Store(true)
+		sleepUntil(t, start, 12*time.Second)
+		storage.hung.Store(false)
+		sleepUntil(t, start, 17*time.Second-time.Millisecond)
+		want(t, inner, true, "less than 5 s after the silence", record(id))
+		sleepUntil(t, start, 20*time.Second)
+		want(t, inner, false, "after the time for a renewal", record(id))
+	})
+}
+
+// The many keys of one ended lease, deleted one by one, neither hold up the
+// end of another lease nor count as an outage.
+func TestKeysOfOneLeaseDoNotHoldUpAnother(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		inner := newStorage(t)
+		storage := &faulty{Backend: inner}
+		slow := func(key string) {
+			if strings.HasPrefix(key, "/many/") {
+				time.Sleep(10 * time.Millisecond)
+			}
+		}
+		storage.before.Store(&slow)
+		lessor := run(t, storage)
+		start := time.Now()
+		many := grant(t, lessor, 2)
+		for i := range 3000 {
+			putUnder(t, inner, fmt.Sprintf("/many/%d", i), many)
+		}
+		sleepUntil(t, start, 4*time.Second)
+		other := grant(t, lessor, 5)
+
+		sleepUntil(t, start, 11500*time.Millisecond)
+		want(t, inner, false, "2.5 s after its time to live", record(other))
+		sleepUntil(t, start, 2*time.Minute)
+		want(t, inner, false, "in the end", "/many/0", "/many/2999")
+	})
+}
+
+// More leases than one request lists are all read and ended.
+func TestLeasesOfSeveralPages(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		storage := newStorage(t)
+		granter := New(storage)
+		ids := make([]int64, 2*listPageSize+100)
+		for i := range ids {
+			ids[i] = grant(t, granter, 5)
+		}
+		run(t, storage)
+		time.Sleep(30 * time.Second)
+		for _, id := range ids {
+			if stored(t, storage, record(id)) != nil {
+				t.Fatalf("the lease %d is still there", id)
+			}
+		}
 	})
 }

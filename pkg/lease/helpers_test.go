@@ -123,7 +123,7 @@ func endElsewhere(t *testing.T, storage server.Backend, id int64) {
 var errDown = errors.New("storage is down")
 
 // faulty is a storage that can be down, with all requests failing, or hung,
-// with all requests waiting for their context. It counts the requests, and
+// with all requests waiting until it is not. It counts the requests, and
 // runs before, when set, ahead of every delete.
 type faulty struct {
 	server.Backend
@@ -136,9 +136,12 @@ type faulty struct {
 
 func (s *faulty) ask(ctx context.Context) error {
 	s.requests.Add(1)
-	if s.hung.Load() {
-		<-ctx.Done()
-		return ctx.Err()
+	for s.hung.Load() {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(100 * time.Millisecond):
+		}
 	}
 	if s.down.Load() {
 		return errDown
