@@ -165,27 +165,28 @@ func (l *Lessor) endedSince(id, revision int64) bool {
 }
 
 // runExpiry ends the leases whose time is up, until the context is done.
+// While the time of one is near it probes the storage, see probe.
 func (l *Lessor) runExpiry(ctx context.Context) {
+	// asked is when the storage was last sent a request from here
+	var asked time.Time
 	for {
 		expired, wait, queued := l.takeDue()
-		for i, e := range expired {
-			if e.orphaned {
-				l.confirmLater(e.id)
-				continue
-			}
-			if !l.end(ctx, e) {
-				// the storage is down: the others do not ask it as well
-				l.putOff(expired[i+1:])
-				break
-			}
-		}
 		if len(expired) > 0 {
+			if l.endEach(ctx, expired) {
+				asked = time.Now()
+			}
 			// ending them took time: look at the queue again
 			continue
 		}
 		var timer <-chan time.Time
 		if queued {
-			timer = time.After(wait)
+			untilProbe := max(wait-renewWindow, time.Until(asked.Add(retryInterval)))
+			if untilProbe <= 0 {
+				asked = time.Now()
+				l.probe(ctx)
+				continue
+			}
+			timer = time.After(min(wait, untilProbe))
 		}
 		select {
 		case <-ctx.Done():
@@ -194,6 +195,24 @@ func (l *Lessor) runExpiry(ctx context.Context) {
 		case <-timer:
 		}
 	}
+}
+
+// endEach ends the leases one after another, until the storage does not
+// answer. It tells whether the storage was asked.
+func (l *Lessor) endEach(ctx context.Context, expired []expiring) (asked bool) {
+	for i, e := range expired {
+		if e.orphaned {
+			l.confirmLater(e.id)
+			continue
+		}
+		asked = true
+		if !l.end(ctx, e) {
+			// the storage is down: the others do not ask it as well
+			l.putOff(expired[i+1:])
+			break
+		}
+	}
+	return asked
 }
 
 // takeDue takes the leases whose time is up out of the queue. With none of
@@ -265,7 +284,7 @@ func (l *Lessor) enqueue(entry due) {
 // the lease. A lease the storage was down for is not ended but asked
 // about, see reprieve. It tells whether the storage has answered.
 func (l *Lessor) end(ctx context.Context, e expiring) (answered bool) {
-	if e.missed {
+	if e.missed || l.isDown() {
 		return l.reprieve(ctx, e)
 	}
 	request, cancel := withDeadline(ctx)

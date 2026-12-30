@@ -49,6 +49,31 @@ func (l *Lessor) storageAnswered() {
 	}
 }
 
+// isDown tells whether the storage has failed a request of the lessor and
+// has answered none since.
+func (l *Lessor) isDown() bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return !l.downSince.IsZero()
+}
+
+// probe asks the storage for a key, only to see whether it answers. The
+// expiry does so once a second in the last renewWindow before the time of a
+// lease is up: an outage in that time keeps the holder of the lease from
+// renewing it, and the lessor may have no other request under way that
+// would fail. An earlier outage leaves the holder that much time anyway.
+// The ends of leases wait for the probe, so a storage that is silent for as
+// long as renewWindow counts as down.
+func (l *Lessor) probe(ctx context.Context) {
+	request, cancel := context.WithTimeout(ctx, renewWindow)
+	defer cancel()
+	if _, _, err := l.storage.Get(request, recordPrefix, 0, true); err != nil {
+		l.storageFailed(ctx, err)
+		return
+	}
+	l.storageAnswered()
+}
+
 // reprieve asks the storage, which was down when the lease was to be ended,
 // for the record of the lease instead of deleting it. While the storage
 // does not answer, the lease is asked about again after the retry interval.

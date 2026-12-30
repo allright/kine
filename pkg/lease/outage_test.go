@@ -78,9 +78,9 @@ func TestStorageOutageIsReportedOnceAndAskedOncePerSecond(t *testing.T) {
 
 		sleepUntil(t, start, 64*time.Second+500*time.Millisecond)
 		// the lease of the keys from 6 s to 64 s: 59 questions; the leases
-		// from 10 s to 64 s: 55 tries, a delete and then questions
-		if requests := storage.requests.Load(); requests != 114 {
-			t.Errorf("%d requests were sent to the storage while it was down, want 114", requests)
+		// from 10 s to 64 s: 55 questions; the probes from 6 s to 9 s: 4
+		if requests := storage.requests.Load(); requests != 118 {
+			t.Errorf("%d requests were sent to the storage while it was down, want 118", requests)
 		}
 		const back = "The storage answers the lessor again after 59s"
 		want := []string{"The storage has failed a request of the lessor: leases are not ended and their keys are not deleted until it answers, it is asked again every 1s: storage is down"}
