@@ -77,3 +77,5 @@ What kine refuses on purpose or answers in its own way. The tests of kine itself
 | The same `Range` on a storage whose reads come from a replica that lags behind | there is no such storage | not supported: a rival whose key the replica does not have yet is missing in the queue, and a lock can have two holders; kine has to read the database it writes | |
 | `Range` sorted or filtered by create revision at a revision, over all keys, or on a backend without an order of revisions (NATS) | answers at the revision | answered like a plain read, without that wait | `TestSortedRangeReadsAtSettledRevision` |
 | `Alarm` with `ACTIVATE` | raises the alarm | refused; there are no alarms | |
+| `MemberUpdate`, `MemberList` | members have numbers of their own, peer addresses are stored | one member with the number 0; peer addresses are kept in memory until a restart, by each kine for itself | `TestMemberUpdateIsReturnedByMemberList` |
+| `MemberUpdate` with peer addresses that are not URLs, or none | the server takes them, its client checks them | `InvalidArgument` | `TestMemberUpdateBadPeerURLs` |
