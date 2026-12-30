@@ -98,8 +98,10 @@ type settledStub struct {
 	settled int64
 	// stored is what StoredRevision returns: the highest revision of the
 	// storage itself; asked counts the calls.
-	stored int64
-	asked  int
+	// storedErr is the error of StoredRevision.
+	stored    int64
+	asked     int
+	storedErr error
 	// onWait is called by WaitSettled before it returns.
 	onWait func()
 }
@@ -126,7 +128,7 @@ func (s *settledStub) StoredRevision(context.Context) (int64, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.asked++
-	return s.stored, nil
+	return s.stored, s.storedErr
 }
 
 // ordered returns the backend as one that orders its revisions.
